@@ -23,12 +23,17 @@ export type Worktree = {
   isCurrent: boolean
   hasTeardown: boolean
 }
+export type Allow = {
+  repo: string
+  digest: string
+  commands: { name: string; command: string }[]
+}
 export type Worktrees = {
   repo: string | null
   base: string
   behind: number
   problem: string
-  allow: { digest: string; commands: { name: string; command: string }[] } | null
+  allow: Allow | null
   isSetUp: boolean
   worktrees: Worktree[]
 }
@@ -39,6 +44,8 @@ declare module 'claude-code' {
       snapshot: Snapshot
       stopping: string[]
       error: string
+      waiting: Allow | null
+      dismissed: string
       worktrees: Worktrees | null
       isChecking: boolean
       confirming: string

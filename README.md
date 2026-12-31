@@ -35,9 +35,9 @@ In the desktop app: click + next to the prompt box, then Plugins, Add marketplac
 Open Claude Code in your project, then:
 
 1. Type `/bello:setup`. Claude writes the project's `.bello.json`, shows any change the project needs, and makes and commits them if you agree.
-2. Type `/worktrees`, read the commands it lists and press **Allow**.
-3. Say "start a feature for the login page". Claude works in a new worktree with its own ports and database.
-4. When it's done, say "finish it". Once it's merged, say "clean it up".
+2. bello shows the commands it will run for this project above the prompt. Read them and press **Allow**. It asks once per project.
+3. Ask for a feature or a fix. Claude offers a new worktree with its own ports, database and dependencies before it edits anything. To skip the question, say "start a feature for the login page".
+4. When it's done, say "finish it". Claude reviews the branch and offers to open a pull or merge request. Once it's merged, say "clean it up".
 
 To only see and stop what's running, skip all of that and type `/services`.
 
@@ -62,7 +62,7 @@ Stop acts at once, with no confirmation. It sends SIGTERM to the servers and run
 
 ## Worktrees
 
-Ask Claude to start a feature, and the `start-feature` skill creates a worktree, picks free ports, starts its services and moves the session into it. When you say it's done, `finish-feature` has the branch reviewed, tidies its commits, opens a request on GitHub or GitLab if you ask, and cleans up after the merge.
+Ask Claude to start a feature, and the `start-feature` skill creates a worktree, picks free ports, starts its services and moves the session into it. When you say it's done, `finish-feature` has the branch reviewed, tidies its commits, offers to open a pull request on GitHub or a merge request on GitLab, and cleans up after the merge. It pushes nothing without your yes.
 
 It isn't tied to a language or tool. Each project says what it needs in a `.bello.json` in its main checkout, such as this one for Node:
 
@@ -96,7 +96,7 @@ There are [examples for Node, React, Django and Phoenix](examples). Without the 
 
 Any setting can be overridden by a variable: `BELLO_BASE`, `BELLO_ENV_FILE`, or JSON for the others, such as `BELLO_PORTS='{"PORT": "5000+n"}'`.
 
-**Commands need your permission.** A project you cloned could put anything in its `.bello.json`, so bello shows you the commands in `/worktrees` and runs none until you press Allow. It asks again if the settings change.
+**Commands need your permission.** A project you cloned could put anything in its `.bello.json`, so bello shows you the commands above the prompt, and in `/worktrees`, and runs none until you press Allow. It asks once per project, and again if the settings change.
 
 ### What Clean up does
 

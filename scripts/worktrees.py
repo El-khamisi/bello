@@ -6,6 +6,7 @@
   worktrees.py list [--online]        JSON: the worktrees and whether each is merged
   worktrees.py rm <branch or path> [--unmerged] [--tip <commit>]
                                       stop its services, run "teardown", remove it
+  worktrees.py pending                JSON: the project, and commands that wait for permission
   worktrees.py settings               JSON: the project's settings, defaults included
   worktrees.py trust [digest]         allow the commands in the project's settings
 
@@ -124,7 +125,7 @@ class Project:
             raise Problem(self.problem)
         if not settings.is_trusted(self.main, self.settings):
             raise Problem(f"the commands in {settings.FILE} are not allowed yet: "
-                          "open /worktrees, read them and press Allow")
+                          "read them and press Allow, above the prompt or in /worktrees")
 
     def tree(self, name):
         for t in self.trees:
@@ -449,6 +450,35 @@ def setup(project, tree):
     print(f"ready: {tree['path']}")
 
 
+def waiting(project):
+    """The commands that wait for the person's permission, or None."""
+    if project.problem or settings.is_trusted(project.main, project.settings):
+        return None
+    shown = settings.commands(project.settings)
+    # Variables can change what a command does (PATH, for one), so they are shown too.
+    if project.settings["env"]:
+        values = " ".join(f"{k}={v}" for k, v in project.settings["env"].items())
+        shown.append({"name": "with", "command": values})
+    return {"repo": project.name, "digest": settings.digest(project.settings), "commands": shown}
+
+
+def is_set_up(project):
+    return project.settings != settings.DEFAULTS or bool(project.problem)
+
+
+def pending(cwd):
+    try:
+        project = Project(cwd)
+    except Problem:
+        return {"allow": None, "project": None}
+    # The base can come from the project's file and ends up in Claude's prompt,
+    # so only a plain branch name goes through.
+    plain = re.fullmatch(r"[\w./-]{1,100}", project.base)
+    ready = is_set_up(project) and not project.problem and plain
+    return {"allow": waiting(project),
+            "project": {"main": project.main, "base": project.base} if ready else None}
+
+
 def listing(cwd, online):
     try:
         project = Project(cwd)
@@ -479,13 +509,9 @@ def listing(cwd, online):
     refs, behind = project.bases(), 0
     if len(refs) == 2:
         behind = int(out(project.main, "rev-list", "--count", f"{refs[0]}..{refs[1]}") or 0)
-    allow = None
-    if not project.problem and not settings.is_trusted(project.main, project.settings):
-        allow = {"digest": settings.digest(project.settings),
-                 "commands": settings.commands(project.settings)}
     return {"repo": project.name, "base": project.base, "behind": behind,
-            "problem": project.problem or note, "allow": allow,
-            "isSetUp": project.settings != settings.DEFAULTS or bool(project.problem), "worktrees": rows}
+            "problem": project.problem or note, "allow": waiting(project),
+            "isSetUp": is_set_up(project), "worktrees": rows}
 
 
 def stop_all(path):
@@ -572,7 +598,7 @@ def trust(project, seen):
             raise Problem("the settings have changed since you read them; check them again")
     else:
         if not sys.stdin.isatty():
-            raise Problem("a person has to allow these: open /worktrees and press Allow")
+            raise Problem("a person has to allow these: press Allow above the prompt or in /worktrees")
         for c in settings.commands(project.settings):
             print(f"{c['name']}: {c['command']}")
         if input("Allow bello to run these commands for this project? [y/N] ").strip().lower() != "y":
@@ -593,6 +619,8 @@ def main(args):
     command, rest = (args or [""])[0], args[1:]
     if command == "list" and not rest:
         return listing(cwd, online)
+    if command == "pending" and not rest:
+        return pending(cwd)
     if command == "settings" and not rest:
         project = Project(cwd)
         if project.problem:

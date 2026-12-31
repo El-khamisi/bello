@@ -87,7 +87,7 @@ test('a refusal is shown', async ($, on) => {
 })
 
 test('Allow accepts exactly the commands that were shown', async ($, on) => {
-  const list = { allow: { digest: 'd1', commands: [{ name: 'setup', command: 'npm ci' }] } }
+  const list = { allow: { repo: 'shop', digest: 'd1', commands: [{ name: 'setup', command: 'npm ci' }] } }
   const { ui, calls } = await start($, on, [], { list })
   expect(await ui.find({ type: 'Text', text: /setup: npm ci/ })).toBeDefined()
   await ui.press({ key: 'allow' })
@@ -101,3 +101,88 @@ test('an empty project says how to begin', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /start a feature/ })).toBeDefined()
   await ui.unmount()
 })
+
+const strip = async ($: any, on: any, command: string, props: any = {}) => {
+  const allow = { repo: 'shop', digest: 'd1', commands: [{ name: 'setup', command }] }
+  let waits: any = allow
+  const calls: string[][] = []
+  const clock = mock.clock(on)
+  on('command.register', (_: any, e: any) => ({ value: { command: e.name } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/mod' } }))
+  on('process.run', (_: any, e: any) => {
+    const [, file, ...args] = e.argv
+    calls.push(args)
+    if (args[0] === 'trust') waits = null
+    const out = file.endsWith('services.py') ? { current: null, groups: [] } : { allow: waits }
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(10_000)
+  const ui = await $.ui.mount({
+    plugin: 'bello', component: 'AbovePrompt', surface: 'desktop',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll, view: {}, ...props },
+  })
+  return { ui, trusted: () => calls.filter(c => c[0] === 'trust') }
+}
+
+test('the strip shows the commands and allows them in one press', async ($, on) => {
+  const { ui, trusted } = await strip($, on, 'npm ci')
+  expect(await ui.find({ type: 'Text', text: /setup: npm ci/ })).toBeDefined()
+  await ui.press({ key: 'allow' })
+  expect(trusted()).toEqual([['trust', 'd1']])
+  expect(await ui.find({ key: 'allow' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Not now hides the question and allows nothing', async ($, on) => {
+  const { ui, trusted } = await strip($, on, 'npm ci')
+  await ui.press({ key: 'later' })
+  expect(await ui.find({ key: 'allow' })).toBeUndefined()
+  expect(trusted()).toEqual([])
+  await ui.unmount()
+})
+
+test('commands too long for the strip can only be read, not allowed', async ($, on) => {
+  const { ui } = await strip($, on, 'x'.repeat(900))
+  expect(await ui.find({ key: 'allow' })).toBeUndefined()
+  expect(await ui.find({ key: 'read' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('hidden characters in a command are shown', async ($, on) => {
+  const { ui } = await strip($, on, 'npm ci \u202e\u001b[8m; rm -rf x')
+  expect(await ui.find({ type: 'Text', text: /\\u\{202e\}\\u\{1b\}\[8m; rm -rf x/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the question waits until Claude has finished', async ($, on) => {
+  const { ui } = await strip($, on, 'npm ci', { isWorking: true })
+  expect(await ui.find({ key: 'allow' })).toBeUndefined()
+  await ui.unmount()
+})
+
+for (const [name, project, told] of [
+  ['a project that is set up', { main: '/code/shop', base: 'trunk' }, true],
+  ['any other project', null, false],
+] as const) {
+  test(`Claude is ${told ? 'told' : 'not told'} about worktrees in ${name}`, async ($, on) => {
+    mock.clock(on)
+    on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/mod' } }))
+    on('process.run', () => ({
+      value: {
+        exitCode: 0, stdout: JSON.stringify({ allow: null, project }), stderr: '',
+        isStdoutTruncated: false, isStderrTruncated: false,
+      },
+    }))
+    on('prompt.compose', () => ({ sections: [{ id: 'core', text: 'core', scope: 'shared' }] }))
+    const { sections } = await $.prompt.compose({
+      model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [],
+    })
+    const ours = sections.find(one => one.id === 'bello-worktrees')
+    expect(sections[0]?.id).toBe('core')
+    expect(ours !== undefined).toBe(told)
+    if (told) expect(ours?.text).toContain('"/code/shop" and its base branch is trunk')
+  })
+}

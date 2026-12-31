@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Group, Snapshot, Worktree, Worktrees } from '../types'
+import type { Allow, Group, Snapshot, Worktree, Worktrees } from '../types'
 
 const PANE = 'services'
 const TREES = 'worktrees'
@@ -12,6 +12,8 @@ const snapshot = atom({ plugin: 'bello', key: 'snapshot' } as const, EMPTY)
 const stopping = atom({ plugin: 'bello', key: 'stopping' } as const, [])
 const error = atom({ plugin: 'bello', key: 'error' } as const, '')
 
+const waiting = atom({ plugin: 'bello', key: 'waiting' } as const, null)
+const dismissed = atom({ plugin: 'bello', key: 'dismissed' } as const, '')
 const worktrees = atom({ plugin: 'bello', key: 'worktrees' } as const, null)
 const isChecking = atom({ plugin: 'bello', key: 'isChecking' } as const, false)
 const confirming = atom({ plugin: 'bello', key: 'confirming' } as const, '')
@@ -43,6 +45,34 @@ const refresh = async ($: EngineInterface) => {
     const text = `Can't check services: ${e instanceof Error ? e.message : e}`
     await update($, error, () => text)
   }
+}
+
+// The project bello is set up in; undefined until the first look.
+let project: { main: string; base: string } | null | undefined
+
+const checkWaiting = async ($: EngineInterface) => {
+  try {
+    const found = await tree($, ['pending'])
+    project = found.project ?? null
+    const next: Allow | null = found.allow ?? null
+    if ((await read($, waiting))?.digest !== next?.digest) await update($, waiting, () => next)
+  } catch {
+    // /worktrees reports what is wrong with a project; the strip only asks.
+  }
+}
+
+const guidance = (main: string, base: string) => `# bello worktrees
+
+This project is set up for bello: each feature gets its own git worktree, with its own ports, services and dependencies. The main checkout is ${JSON.stringify(main)} and its base branch is ${base}.
+
+- When the user asks for a feature or a fix and the session is in the main checkout on ${base}, ask one question before the first edit, with AskUserQuestion if you have it: work in a new worktree (recommended), or here. For a worktree, use the bello:start-feature skill.
+- Ask once for each piece of work. Don't ask if the user already said where to work, if the session is already in a worktree, or for a question, a small edit to docs or settings, or bello's own setup.
+- Never copy the project to a scratch folder to install its dependencies, build it or test it. A worktree is the place for that. If the user chose to work in the main checkout and its dependencies are out of date, ask before updating them there.
+- Subagents: work where you were told to, and don't ask.`
+
+const poll = async ($: EngineInterface) => {
+  await refresh($)
+  await checkWaiting($)
 }
 
 const stop = async ($: EngineInterface, group: Group) => {
@@ -86,15 +116,26 @@ const openWorktrees = async ($: EngineInterface) => {
   void checkWorktrees($)
 }
 
-const allow = async ($: EngineInterface, digest: string) => {
+const allow = async ($: EngineInterface, asked: Allow) => {
   try {
-    await tree($, ['trust', digest])
+    // The digest goes along, so settings that changed since they were drawn are refused.
+    await tree($, ['trust', asked.digest])
     await update($, worktreeError, () => '')
+    $.ui.toast(`bello may now run the commands of ${asked.repo}`)
   } catch (e) {
     await update($, worktreeError, () => message(e))
+    $.ui.toast(`Not allowed: ${message(e)}`)
   }
-  await checkWorktrees($)
+  await checkWaiting($)
+  if (await read($, worktrees)) await checkWorktrees($)
 }
+
+// Characters that don't show could hide part of a command from the person who allows it.
+const visible = (text: string) =>
+  text.replace(/[^\P{C}\n]/gu, char => `\\u{${char.codePointAt(0)!.toString(16)}}`)
+const commandLines = (asked: Allow) => asked.commands.map(one => visible(`${one.name}: ${one.command}`))
+const height = (lines: string[], columns: number) =>
+  lines.flatMap(text => text.split('\n')).reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / columns)), 0)
 
 const isSafe = (one: Worktree) => one.merged === 'yes' || one.merged === 'empty'
 
@@ -163,10 +204,19 @@ export const register: Register = on => {
       name: 'worktrees',
       description: "Show this project's worktrees and clean up the finished ones",
     })
-    $.clock.every(POLL_MS, () => void refresh($))
-    void refresh($)
+    $.clock.every(POLL_MS, () => void poll($))
+    void poll($)
 
     return next(e)
+  })
+
+  on('prompt.compose', async ($, e, next) => {
+    if (project === undefined) await checkWaiting($)
+    const composed = await next(e)
+    if (!project) return composed
+    const text = guidance(project.main, project.base)
+
+    return { sections: [...composed.sections, { id: 'bello-worktrees', text, scope: 'session' }] }
   })
 
   on('command.run', { command: 'services' }, async $ => {
@@ -186,12 +236,14 @@ export const register: Register = on => {
     const { current, groups } = await read($, snapshot)
     const mine = groups.find(group => group.key === current)
     const others = groups.length - (mine ? 1 : 0)
-    if (e.props.hasSurvey || groups.length === 0) return next(e)
+    const found = await read($, waiting)
+    const asked = found && found.digest !== (await read($, dismissed)) && !e.props.isWorking ? found : null
+    if (e.props.hasSurvey || (groups.length === 0 && !asked)) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const busy = mine !== undefined && (await read($, stopping)).includes(mine.key)
 
-    return (
+    const services = groups.length > 0 && (
       <Box gap={1} justifyContent="space-between">
         <Text dimColor={!mine}>
           {mine ? <Text color="success">● </Text> : ''}
@@ -204,6 +256,27 @@ export const register: Register = on => {
             <Button key="stop" label={busy ? 'Stopping…' : 'Stop all'} onPress={() => void stop($, mine)} />
           )}
         </Box>
+      </Box>
+    )
+    if (!asked) return services || next(e)
+
+    // Never offer Allow next to commands that are cut off: the panel shows them in full.
+    const lines = commandLines(asked)
+    const fits = height(lines, e.props.bodyColumns) + 4 <= e.props.maxRows
+
+    return (
+      <Box flexDirection="column">
+        <Text bold>bello wants to run these commands for {asked.repo}:</Text>
+        {fits ? lines.map(line => <Text key={line}>{line}</Text>) : <Text>Too long to show here.</Text>}
+        <Box gap={1}>
+          {fits ? (
+            <Button key="allow" label="Allow" onPress={() => void allow($, asked)} />
+          ) : (
+            <Button key="read" label="Read them" onPress={() => void openWorktrees($)} />
+          )}
+          <Button key="later" label="Not now" dimColor onPress={() => void update($, dismissed, () => asked.digest)} />
+        </Box>
+        {services}
       </Box>
     )
   })
@@ -268,11 +341,9 @@ export const register: Register = on => {
         {found?.allow && (
           <Box flexDirection="column">
             <Text bold>This project's .bello.json wants to run:</Text>
-            {found.allow.commands.map(one => (
-              <Text key={one.name}>{one.name}: {one.command}</Text>
-            ))}
+            {commandLines(found.allow).map(line => <Text key={line}>{line}</Text>)}
             <Box>
-              <Button key="allow" label="Allow" onPress={() => void allow($, found.allow!.digest)} />
+              <Button key="allow" label="Allow" onPress={() => void allow($, found.allow!)} />
             </Box>
           </Box>
         )}

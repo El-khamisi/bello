@@ -1,6 +1,6 @@
 ---
 name: start-feature
-description: Use when starting a new feature or fix branch, or when asked to set up, run or test work in a separate git worktree. Creates a worktree with its own ports, services and data from the project's .bello.json, then moves the session into it.
+description: Use before the first edit of a new feature or fix when the user wants it in its own worktree, when starting a feature or fix branch, or when asked to set up, run or test work in a separate git worktree. Creates a worktree with its own ports, services and data from the project's .bello.json, then moves the session into it.
 ---
 
 # Start a feature in its own worktree
@@ -17,6 +17,8 @@ worktrees.py settings
 - **Already in a worktree for this work:** use it. Don't create another.
 - **No `.bello.json` in the main checkout:** `new` still makes a plain worktree. If the project has a server or a database, offer to run the `bello:setup` skill first.
 
+- **Uncommitted changes in the main checkout** (`git status --short`): a worktree starts from the last commit, so it won't have them. If the worktree needs them, such as `.bello.json`'s Compose changes, ask to commit those files first. If they are the start of this feature, offer to move them: `git stash push -- <files>`, create the worktree, then `git stash pop` inside it. Leave anything else alone.
+
 ## 2. Create it
 
 Pick a short kebab-case branch name. Ask only if the request doesn't make one clear.
@@ -27,7 +29,7 @@ worktrees.py new <branch> [base]
 
 An existing branch is checked out instead of created. Setup can take minutes, so run it in the background and check that it ended with `ready:`.
 
-- **"not allowed yet":** the project's commands need the user's permission. Ask them to open `/worktrees`, read the commands and press Allow. Never run `worktrees.py trust` yourself.
+- **"not allowed yet":** the project's commands need the user's permission. Ask them to read the commands and press Allow, above the prompt or in `/worktrees`. Never run `worktrees.py trust` yourself.
 - **"start" or "setup" failed:** fix the cause, then run `worktrees.py setup <branch>`.
 
 ## 3. Move the session into it
