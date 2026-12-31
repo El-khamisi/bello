@@ -1,0 +1,6 @@
+{
+  "envFile": ".env.local",
+  "ports": { "PORT": "5173+n" },
+  "setup": "npm ci",
+  "check": "npm run lint && npm run build"
+}

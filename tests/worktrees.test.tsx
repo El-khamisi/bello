@@ -1,0 +1,96 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const done = {
+  path: '/code/shop-login', branch: 'login', tip: 'aaa', ports: [4001], changes: 0,
+  merged: 'yes', running: 2, isCurrent: false, hasTeardown: true,
+}
+const open = { ...done, path: '/code/shop-search', branch: 'search', tip: 'bbb', merged: 'unknown' }
+const edited = { ...done, path: '/code/shop-cart', branch: 'cart', changes: 3 }
+const current = { ...done, path: '/code/shop-now', branch: 'now', isCurrent: true }
+
+const scroll = { offset: 0, bodyRows: 40 }
+const PANE = {
+  plugin: 'bello', component: 'Pane', requestId: 'worktrees', surface: 'desktop',
+  props: { title: 'Worktrees', isFocused: false, bodyColumns: 80, placement: 'dock', scroll, view: {} },
+} as const
+
+// Stands for the engine and for worktrees.py.
+const start = async ($: any, on: any, worktrees: any[], extra: any = {}) => {
+  const calls: string[][] = []
+  mock.clock(on)
+  on('command.register', (_: any, e: any) => ({ value: { command: e.name } }))
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/mod' } }))
+  on('process.run', (_: any, e: any) => {
+    const [, file, ...args] = e.argv
+    if (file.endsWith('services.py')) {
+      return { value: { exitCode: 0, stdout: '{"current":null,"groups":[]}', stderr: '' } }
+    }
+    calls.push(args)
+    if (args[0] === 'rm' && extra.fails) {
+      return { value: { exitCode: 1, stdout: '', stderr: `error: ${extra.fails}\n` } }
+    }
+    const list = { repo: 'shop', base: 'main', behind: 0, problem: '', allow: null, worktrees, ...extra.list }
+    const out = args[0] === 'list' ? list : args[0] === 'rm' ? { removed: args[1], notes: [] } : { trusted: true }
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'worktrees', args: '' })
+  const ui = await $.ui.mount(PANE)
+  for (let i = 0; i < 50 && !(await ui.find({ key: 'check', text: /again/ })); i++) await Promise.resolve()
+  return { calls, ui, removals: () => calls.filter(c => c[0] === 'rm') }
+}
+
+test('clean up asks first, and Keep removes nothing', async ($, on) => {
+  const { ui, removals } = await start($, on, [done])
+  await ui.press({ key: `clean ${done.path}` })
+  expect(await ui.find({ type: 'Text', text: /can delete its database/ })).toBeDefined()
+  await ui.press({ key: `keep ${done.path}` })
+  expect(await ui.find({ key: `delete ${done.path}` })).toBeUndefined()
+  expect(removals()).toEqual([])
+  await ui.unmount()
+})
+
+test('a merged worktree is removed at the commit that was shown', async ($, on) => {
+  const { ui, removals } = await start($, on, [done, open])
+  await ui.press({ key: `clean ${done.path}` })
+  await ui.press({ key: `delete ${done.path}` })
+  expect(removals()).toEqual([['rm', done.path, '--tip', 'aaa']])
+  await ui.unmount()
+})
+
+test('an unmerged one says so before it goes', async ($, on) => {
+  const { ui, removals } = await start($, on, [open])
+  await ui.press({ key: `clean ${open.path}` })
+  expect(await ui.find({ type: 'Text', text: /not known to be merged/ })).toBeDefined()
+  await ui.press({ key: `delete ${open.path}` })
+  expect(removals()).toEqual([['rm', open.path, '--tip', 'bbb', '--unmerged']])
+  await ui.unmount()
+})
+
+test('uncommitted work and this session have no clean up button', async ($, on) => {
+  const { ui } = await start($, on, [edited, current])
+  expect(await ui.find({ key: `clean ${edited.path}` })).toBeUndefined()
+  expect(await ui.find({ key: `clean ${current.path}` })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /3 uncommitted/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a refusal is shown', async ($, on) => {
+  const { ui } = await start($, on, [done], { fails: 'close it first' })
+  await ui.press({ key: `clean ${done.path}` })
+  await ui.press({ key: `delete ${done.path}` })
+  expect(await ui.find({ type: 'Text', text: /shop-login: close it first/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Allow accepts exactly the commands that were shown', async ($, on) => {
+  const list = { allow: { digest: 'd1', commands: [{ name: 'setup', command: 'npm ci' }] } }
+  const { ui, calls } = await start($, on, [], { list })
+  expect(await ui.find({ type: 'Text', text: /setup: npm ci/ })).toBeDefined()
+  await ui.press({ key: 'allow' })
+  expect(calls.filter(c => c[0] === 'trust')).toEqual([['trust', 'd1']])
+  await ui.unmount()
+})

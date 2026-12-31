@@ -12,8 +12,37 @@ export type Group = {
 }
 export type Snapshot = { current: string | null; groups: Group[] }
 
+export type Worktree = {
+  path: string
+  branch: string
+  tip: string
+  ports: number[]
+  changes: number // uncommitted files; -1 when git can't tell
+  merged: 'yes' | 'no' | 'empty' | 'unknown'
+  running: number
+  isCurrent: boolean
+  hasTeardown: boolean
+}
+export type Worktrees = {
+  repo: string | null
+  base: string
+  behind: number
+  problem: string
+  allow: { digest: string; commands: { name: string; command: string }[] } | null
+  worktrees: Worktree[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    'bello': { snapshot: Snapshot; stopping: string[]; error: string }
+    'bello': {
+      snapshot: Snapshot
+      stopping: string[]
+      error: string
+      worktrees: Worktrees | null
+      isChecking: boolean
+      confirming: string
+      removing: string[]
+      worktreeError: string
+    }
   }
 }

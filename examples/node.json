@@ -1,0 +1,8 @@
+{
+  "ports": { "PORT": "3000+n", "DB_PORT": "5432+n" },
+  "env": { "DATABASE_URL": "postgres://postgres:postgres@localhost:{DB_PORT}/postgres" },
+  "start": "docker compose up -d --wait",
+  "setup": "npm ci && npm run migrate --if-present",
+  "check": "npm test",
+  "teardown": "docker compose down -v"
+}

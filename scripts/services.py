@@ -6,7 +6,8 @@
 
 A server is a process of yours listening on a TCP port below the ephemeral range.
 It belongs to the session whose id is in its environment, else to the session that
-owns its folder (WORKTREE_SESSION in .env), else to the folder. Containers have no
+owns its folder (the one that created the worktree with bello, or WORKTREE_SESSION
+in .env), else to the folder. Containers have no
 session id, so they go by their compose folder. Containers are stopped, not removed.
 """
 import glob
@@ -58,10 +59,22 @@ def session_group(cli, sessions):
     return f"session:{key}", title
 
 
+def folder_owner(folder):
+    line = re.search(r"^(?:export )?WORKTREE_SESSION=(\S+)$", read(f"{folder}/.env"), re.M)
+    if line:
+        return line.group(1)
+    # bello's own note on a worktree it made is in git's folder for that worktree.
+    pointer = read(f"{repo_root(folder)}/.git").removeprefix("gitdir:").strip()
+    try:
+        return json.loads(read(f"{pointer}/bello.json")).get("session") if pointer else None
+    except (ValueError, AttributeError):
+        return None
+
+
 def folder_group(folder, sessions):
-    owner = re.search(r"^export WORKTREE_SESSION=(\S+)$", read(f"{folder}/.env"), re.M)
+    owner = folder_owner(folder)
     if owner:
-        return session_group(owner.group(1), sessions)
+        return session_group(owner, sessions)
     return f"folder:{folder}", os.path.basename(folder)
 
 

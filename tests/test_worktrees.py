@@ -1,0 +1,322 @@
+"""Runs worktrees.py against real repositories: python3 -m unittest discover tests"""
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).parent.parent
+SCRIPT = ROOT / "scripts" / "worktrees.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+import settings  # noqa: E402
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = pathlib.Path(self.tmp.name).resolve()
+        self.repo = self.dir / "shop"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("BELLO_", "GIT_", "CLAUDE"))}
+        self.env.update(
+            HOME=str(self.dir), XDG_STATE_HOME=str(self.dir / "state"), PYTHONDONTWRITEBYTECODE="1",
+            GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t", CLAUDE_CODE_SESSION_ID="s1",
+        )
+        subprocess.run(["git", "init", "-qb", "main", "--bare", self.dir / "remote.git"], check=True)
+        subprocess.run(["git", "init", "-qb", "main", self.repo], check=True)
+        self.commit(self.repo, ".gitignore", ".env\ndeps/\n")
+        self.git("remote", "add", "origin", str(self.dir / "remote.git"))
+        self.git("push", "-qu", "origin", "main")
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, cwd, name, text):
+        (cwd / name).write_text(text)
+        self.git("add", name, cwd=cwd)
+        self.git("commit", "-qm", f"add {name}", cwd=cwd)
+
+    def bello(self, *args, cwd=None, fails=None, env=None):
+        ran = subprocess.run([sys.executable, SCRIPT, *args], cwd=cwd or self.repo, text=True,
+                             env={**self.env, **(env or {})}, capture_output=True, stdin=subprocess.DEVNULL)
+        if fails:
+            self.assertNotEqual(ran.returncode, 0, ran.stdout)
+            self.assertRegex(ran.stderr, fails)
+            return None
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return json.loads(ran.stdout) if ran.stdout.startswith("{") else ran.stdout
+
+    def configure(self, allow=True, **config):
+        (self.repo / ".bello.json").write_text(json.dumps(config))
+        self.git("add", ".bello.json")
+        self.git("commit", "-qm", "settings")
+        self.git("push", "-q")
+        allowed = self.bello("list")["allow"]
+        if allow and allowed:
+            self.bello("trust", allowed["digest"])
+
+    def state(self, branch, *args, **kw):
+        return next(t for t in self.bello("list", *args, **kw)["worktrees"] if t["branch"] == branch)
+
+    def branch(self, name="login"):
+        """A worktree with two commits."""
+        self.bello("new", name)
+        path = self.dir / f"shop-{name}"
+        self.commit(path, "a.txt", "1\n")
+        self.commit(path, "b.txt", "2\n")
+        return path
+
+
+class Merged(Case):
+    def check(self, expected, *args, **kw):
+        self.assertEqual(self.state("login", *args, **kw)["merged"], expected)
+
+    def test_new_branch_is_empty(self):
+        self.bello("new", "login")
+        self.check("empty")
+
+    def test_own_commits_are_not_found(self):
+        self.branch()
+        self.check("unknown")
+
+    def test_merge_commit(self):
+        self.branch()
+        self.git("merge", "-q", "--no-ff", "login", "-m", "merge")
+        self.check("yes")
+
+    def test_fast_forward(self):
+        self.branch()
+        self.git("merge", "-q", "--ff-only", "login")
+        self.check("yes")
+
+    def test_squash(self):
+        self.branch()
+        self.commit(self.repo, "other.txt", "x")
+        self.git("merge", "-q", "--squash", "login")
+        self.git("commit", "-qm", "squashed")
+        self.check("yes")
+
+    def test_rebase(self):
+        self.branch()
+        self.commit(self.repo, "other.txt", "x")
+        self.git("cherry-pick", "main..login")
+        self.check("yes")
+
+    def test_part_of_the_work_is_not_enough(self):
+        self.branch()
+        self.git("cherry-pick", "login~1")
+        self.check("unknown")
+
+    def test_commits_after_a_squash(self):
+        path = self.branch()
+        self.git("merge", "-q", "--squash", "login")
+        self.git("commit", "-qm", "squashed")
+        self.commit(path, "c.txt", "3\n")
+        self.check("unknown")
+
+    def test_merged_only_on_the_remote(self):
+        self.branch()
+        self.git("push", "-q", "origin", "login:main")
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.check("unknown")
+        self.check("yes", "--online")
+
+    def fake(self, tool, output):
+        folder = self.dir / "bin"
+        folder.mkdir(exist_ok=True)
+        (folder / tool).write_text(f"#!/bin/sh\necho \"$@\" > {self.dir}/asked\ncat <<'X'\n{output}\nX\n")
+        (folder / tool).chmod(0o755)
+        return {"PATH": f"{folder}:{self.env['PATH']}"}
+
+    def test_github_and_gitlab(self):
+        self.branch()
+        tip = self.git("rev-parse", "login")
+        for kind, tool, field in (("github", "gh", "headRefOid"), ("gitlab", "glab", "sha")):
+            for heads, expected in (([tip], "yes"), ([], "no"), (["0" * 40], "no")):
+                with self.subTest(kind=kind, expected=expected):
+                    env = self.fake(tool, json.dumps([{field: h} for h in heads]))
+                    self.check(expected, "--online", env={**env, "BELLO_FORGE": kind})
+            env = self.fake(tool, "not logged in")
+            self.check("unknown", "--online", env={**env, "BELLO_FORGE": kind})
+            self.assertIn("login", (self.dir / "asked").read_text())
+
+    def test_forge_from_remote(self):
+        for url, kind in (
+            ("git@github.com:me/shop.git", "github"), ("https://github.com/me/shop", "github"),
+            ("ssh://git@gitlab.example.com:22/me/shop.git", "gitlab"),
+            ("https://user@gitlab.com/me/shop.git", "gitlab"), ("https://example.com/github/shop", "none"),
+        ):
+            self.git("remote", "set-url", "origin", url)
+            self.assertEqual(self.bello("settings")["forge"], kind, url)
+
+    def test_own_command(self):
+        self.configure(merged='test "$BELLO_BRANCH" = login')
+        self.branch()
+        self.branch("search")
+        self.check("yes", "--online")
+        self.assertEqual(self.state("search", "--online")["merged"], "no")
+
+
+class New(Case):
+    PORTS = {"PORT": "24000+n", "S3_PORT": "29000+2n", "S3_CONSOLE": "29001+2n"}
+
+    def test_each_worktree_has_its_own_values(self):
+        (self.repo / ".env").write_text("SECRET=abc\nPORT=24000\n")
+        (self.repo / "deps").mkdir()
+        (self.repo / "deps" / "lib").write_text("x")
+        self.configure(ports=self.PORTS, env={"URL": "http://localhost:{PORT}/{slug_}"}, copy=["deps"],
+                       setup='echo "$PORT $BELLO_BRANCH" > deps/ran')
+        self.bello("new", "feat/Login")
+        self.bello("new", "search")
+        first, second = self.dir / "shop-feat-login", self.dir / "shop-search"
+        env = (first / ".env").read_text()
+        self.assertIn("SECRET=abc", env)
+        self.assertEqual(re.findall(r"^PORT=.*", env, re.M), ["PORT=24001"])
+        self.assertIn("URL=http://localhost:24001/shop_feat_login", env)
+        self.assertIn("PORT=24002", (second / ".env").read_text())
+        self.assertEqual((first / "deps" / "ran").read_text(), "24001 feat/Login\n")
+        self.assertEqual(self.state("feat/Login")["ports"], [24001, 29002, 29003])
+        self.assertEqual(self.state("feat/Login")["changes"], 0)
+
+    def test_ports_named_by_other_tools_are_avoided(self):
+        self.configure(ports=self.PORTS)
+        self.git("worktree", "add", "-qb", "old", str(self.dir / "old"))
+        (self.dir / "old" / ".env").write_text("export PORT=24001\n")
+        self.bello("new", "login")
+        self.assertEqual(self.state("login")["ports"][0], 24002)
+
+    def test_export_style_is_kept(self):
+        (self.repo / ".env").write_text("export SECRET=abc\n")
+        self.configure(ports=self.PORTS)
+        self.bello("new", "login")
+        self.assertIn("\nexport PORT=24001\n", (self.dir / "shop-login" / ".env").read_text())
+
+    def test_starts_from_the_newer_remote_base(self):
+        self.commit(self.repo, "new.txt", "x")
+        self.git("push", "-q")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.bello("new", "login")
+        self.assertTrue((self.dir / "shop-login" / "new.txt").exists())
+
+    def test_env_file_must_be_ignored(self):
+        self.configure(ports=self.PORTS, envFile="app.env")
+        self.bello("new", "login", fails="add app.env to .gitignore")
+        self.assertFalse((self.dir / "shop-login").exists())
+
+    def test_commands_wait_for_permission(self):
+        self.configure(allow=False, setup="touch ran")
+        self.bello("new", "login", fails="not allowed yet")
+        self.bello("trust", fails="a person has to allow")
+        self.bello("trust", "stale", fails="have changed")
+        self.bello("trust", self.bello("list")["allow"]["digest"])
+        self.assertIsNone(self.bello("list")["allow"])
+        self.configure(allow=False, setup="touch other")
+        self.bello("new", "login", fails="not allowed yet")
+
+    def test_failed_setup_can_run_again(self):
+        self.configure(setup="test -e ok")
+        self.bello("new", "login", fails="\"setup\" failed")
+        (self.dir / "shop-login" / "ok").touch()
+        self.bello("setup", "login")
+
+    def test_bad_input(self):
+        for branch in ("-x", "a b", "..", "a..b"):
+            self.bello("new", branch, fails="error")
+        for bad in ({"typo": 1}, {"ports": {"PORT": "x"}}, {"copy": ["../../.ssh"]}, {"copy": ["/etc"]},
+                    {"envFile": "../.env"}, {"base": 3}, {"env": {"A B": "x"}}, {"forge": "svn"}):
+            with self.subTest(bad):
+                self.configure(**bad)
+                self.assertTrue(self.bello("list")["problem"])
+                self.bello("new", "login", fails="error")
+
+    def test_variables_override_the_file(self):
+        self.configure(base="main", check="a")
+        found = self.bello("settings", env={"BELLO_CHECK": "b", "BELLO_PORTS": '{"PORT": "5000+n"}'})
+        self.assertEqual((found["check"], found["ports"]), ("b", {"PORT": "5000+n"}))
+        self.bello("settings", env={"BELLO_PORTS": "5000"}, fails="must look like")
+
+
+class Remove(Case):
+    def merged_tree(self):
+        path = self.branch()
+        self.git("push", "-q", "origin", "login:main")
+        return path
+
+    def test_merged(self):
+        self.configure(teardown='echo "$COMPOSE_PROJECT_NAME" >> "$BELLO_MAIN/../torn"', deleteBranch=True)
+        path = self.merged_tree()
+        notes = self.bello("rm", "login")["notes"]
+        self.assertFalse(path.exists())
+        self.assertEqual((self.dir / "torn").read_text(), "shop-login\n")
+        self.assertEqual(notes, ["branch login deleted", "main updated"])
+        self.assertTrue((self.repo / "b.txt").exists())
+
+    def test_unmerged_needs_a_flag_and_keeps_the_branch(self):
+        self.configure(deleteBranch=True)
+        path = self.branch()
+        self.bello("rm", "login", fails="can't confirm that login is merged")
+        self.assertTrue(path.exists())
+        self.bello("rm", "login", "--unmerged")
+        self.assertFalse(path.exists())
+        self.assertTrue(self.git("rev-parse", "login"))
+
+    def test_uncommitted_work_stops_it(self):
+        self.configure(teardown='touch "$BELLO_MAIN/../torn"')
+        path = self.merged_tree()
+        (path / "draft.txt").write_text("x")
+        self.bello("rm", "login", "--unmerged", fails="1 uncommitted change ")
+        self.assertTrue((path / "draft.txt").exists())
+        self.assertFalse((self.dir / "torn").exists())
+
+    def test_other_refusals(self):
+        path = self.merged_tree()
+        self.bello("rm", "login", cwd=path, fails="this session is in that worktree")
+        self.bello("rm", "login", "--tip", "0" * 40, fails="has changed")
+        self.bello("rm", str(self.repo), fails="no worktree")
+        self.bello("rm", "main", fails="no worktree")
+        self.git("checkout", "-q", "--detach", cwd=path)
+        self.commit(path, "c.txt", "3")
+        self.bello("rm", str(path), "--unmerged", fails="on no branch")
+
+    def test_failed_teardown_keeps_it(self):
+        self.configure(teardown="echo broken >&2; exit 1")
+        path = self.merged_tree()
+        self.bello("rm", "login", fails="\"teardown\" failed.*broken")
+        self.assertTrue(path.exists())
+
+    def test_teardown_skips_worktrees_made_elsewhere(self):
+        self.configure(teardown='touch "$BELLO_MAIN/../torn"')
+        self.git("worktree", "add", "-qb", "old", str(self.dir / "old"))
+        self.assertIn("data kept", self.bello("rm", "old")["notes"][0])
+        self.assertFalse((self.dir / "torn").exists())
+
+    @unittest.skipUnless(shutil.which("ss"), "needs ss")
+    def test_a_server_in_it_is_stopped(self):
+        path = self.merged_tree()
+        server = subprocess.Popen([sys.executable, "-m", "http.server", "24999"], cwd=path,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(server.kill)
+        for _ in range(50):
+            if self.state("login")["running"]:
+                break
+        self.bello("rm", "login")
+        self.assertIsNotNone(server.wait(5))
+
+
+class Examples(unittest.TestCase):
+    def test_they_are_valid(self):
+        files = list((ROOT / "examples").glob("*.json"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(path.name):
+                settings.check({**settings.DEFAULTS, **json.loads(path.read_text())})
+
+
+if __name__ == "__main__":
+    unittest.main()
