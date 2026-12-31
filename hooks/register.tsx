@@ -276,7 +276,12 @@ export const register: Register = on => {
             </Box>
           </Box>
         )}
-        {found?.repo && found.worktrees.length === 0 && <Text dimColor>No worktrees.</Text>}
+        {found?.repo && !found.isSetUp && (
+          <Text>Type /bello:setup to give each worktree its own ports, services and database.</Text>
+        )}
+        {found?.repo && found.worktrees.length === 0 && (
+          <Text dimColor>No worktrees yet. Ask Claude to start a feature, such as "start a feature for the login page".</Text>
+        )}
         {found?.worktrees.map(one => (
           <Box key={one.path} flexDirection="column">
             <Box gap={1} justifyContent="space-between">
