@@ -328,7 +328,9 @@ class Remove(Case):
         return ran
 
     def serve(self, path, port, **env):
-        ran = self.start([sys.executable, "-m", "http.server", "--bind", "127.0.0.1", str(port)], path, **env)
+        # Not http.server: it looks up its own name first, which can take half a minute on a Mac.
+        listen = f"import socket, time; s = socket.create_server(('127.0.0.1', {port})); time.sleep(30)"
+        ran = self.start([sys.executable, "-c", listen], path, **env)
         for _ in range(100):
             with socket.socket() as s:
                 if s.connect_ex(("127.0.0.1", port)) == 0:
