@@ -1,6 +1,6 @@
 {
   "name": "bello",
   "owner": { "name": "El-khamisi" },
-  "description": "bello: see and stop what your Claude Code sessions left running",
+  "description": "bello: see and stop what your Claude Code sessions left running, and manage their worktrees",
   "plugins": [{ "name": "bello", "source": "./" }]
 }

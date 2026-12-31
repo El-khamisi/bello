@@ -1,0 +1,9 @@
+{
+  "ports": { "PORT": "4000+n", "DB_PORT": "5432+n" },
+  "env": { "DATABASE_URL": "ecto://postgres:postgres@localhost:{DB_PORT}/postgres" },
+  "copy": ["deps", "_build"],
+  "start": "docker compose up -d --wait",
+  "setup": "rm -rf _build/*/lib/my_app && mix setup",
+  "check": "mix precommit",
+  "teardown": "docker compose down -v"
+}

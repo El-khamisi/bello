@@ -1,9 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Group, Snapshot } from '../types'
+import type { Group, Snapshot, Worktree, Worktrees } from '../types'
 
 const PANE = 'services'
+const TREES = 'worktrees'
 const POLL_MS = 10_000
 const EMPTY: Snapshot = { current: null, groups: [] }
 
@@ -11,16 +12,25 @@ const snapshot = atom({ plugin: 'bello', key: 'snapshot' } as const, EMPTY)
 const stopping = atom({ plugin: 'bello', key: 'stopping' } as const, [])
 const error = atom({ plugin: 'bello', key: 'error' } as const, '')
 
-const script = async ($: EngineInterface, ...args: string[]) => {
+const worktrees = atom({ plugin: 'bello', key: 'worktrees' } as const, null)
+const isChecking = atom({ plugin: 'bello', key: 'isChecking' } as const, false)
+const confirming = atom({ plugin: 'bello', key: 'confirming' } as const, '')
+const removing = atom({ plugin: 'bello', key: 'removing' } as const, [])
+const worktreeError = atom({ plugin: 'bello', key: 'worktreeError' } as const, '')
+
+const python = async ($: EngineInterface, file: string, args: string[], timeoutMs: number) => {
   const env = await $.process.hookEnv()
   const ran = await $.process.run(
-    ['python3', `${env.CLAUDE_PLUGIN_ROOT}/scripts/services.py`, ...args],
-    { env, timeoutMs: 120_000 },
+    ['python3', `${env.CLAUDE_PLUGIN_ROOT}/scripts/${file}`, ...args],
+    { env, timeoutMs },
   )
   if (ran.exitCode !== 0) throw new Error(ran.stderr.trim().split('\n').pop())
 
   return JSON.parse(ran.stdout)
 }
+const script = ($: EngineInterface, ...args: string[]) => python($, 'services.py', args, 120_000)
+const tree = ($: EngineInterface, args: string[]) => python($, 'worktrees.py', args, 600_000)
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^error: /, '')
 
 const refresh = async ($: EngineInterface) => {
   try {
@@ -53,6 +63,86 @@ const stop = async ($: EngineInterface, group: Group) => {
   }
 }
 
+// Local answers first, then the slower ones that need the network.
+const checkWorktrees = async ($: EngineInterface) => {
+  if (await read($, isChecking)) return
+  await update($, isChecking, () => true)
+  try {
+    for (const args of [['list'], ['list', '--online']]) {
+      const next: Worktrees = await tree($, args)
+      await update($, worktrees, () => next)
+    }
+  } catch (e) {
+    await update($, worktreeError, () => `Can't check worktrees: ${message(e)}`)
+  } finally {
+    await update($, isChecking, () => false)
+  }
+}
+
+const openWorktrees = async ($: EngineInterface) => {
+  await update($, confirming, () => '')
+  await update($, worktreeError, () => '')
+  await $.ui.open({ id: TREES, title: 'Worktrees' })
+  void checkWorktrees($)
+}
+
+const allow = async ($: EngineInterface, digest: string) => {
+  try {
+    await tree($, ['trust', digest])
+    await update($, worktreeError, () => '')
+  } catch (e) {
+    await update($, worktreeError, () => message(e))
+  }
+  await checkWorktrees($)
+}
+
+const isSafe = (one: Worktree) => one.merged === 'yes' || one.merged === 'empty'
+
+const cleanUp = async ($: EngineInterface, one: Worktree) => {
+  if ((await read($, removing)).includes(one.path)) return
+  await update($, confirming, () => '')
+  await update($, worktreeError, () => '')
+  await update($, removing, paths => [...paths, one.path])
+  try {
+    // The commit goes along, so a branch that moved since it was drawn is refused.
+    const args = ['rm', one.path, '--tip', one.tip, ...(isSafe(one) ? [] : ['--unmerged'])]
+    const { notes } = await tree($, args)
+    $.ui.toast([`Removed ${folder(one)}`, ...notes].join(' · '))
+  } catch (e) {
+    await update($, worktreeError, () => `${folder(one)}: ${message(e)}`)
+  } finally {
+    await update($, removing, paths => paths.filter(path => path !== one.path))
+    await checkWorktrees($)
+    await refresh($)
+  }
+}
+
+const folder = (one: Worktree) => one.path.split('/').pop() ?? one.path
+
+const state = (one: Worktree, base: string) => {
+  const merged = {
+    yes: `merged into ${base}`,
+    no: 'not merged',
+    empty: 'no commits yet',
+    unknown: `not found in ${base}`,
+  }[one.merged]
+  const changes = one.changes < 0 ? "can't read changes" : `${one.changes} uncommitted`
+
+  return [
+    merged,
+    one.changes !== 0 && changes,
+    one.running > 0 && `${one.running} running`,
+    ...one.ports.map(port => `:${port}`),
+  ].filter(Boolean).join(' · ')
+}
+
+const consequence = (one: Worktree) =>
+  [
+    one.running > 0 && 'Stops its services.',
+    `Deletes the folder, with ignored files such as .env${one.hasTeardown ? ', and runs "teardown", which can delete its database' : ''}.`,
+    !isSafe(one) && 'Its work is not known to be merged; the branch is kept.',
+  ].filter(Boolean).join(' ')
+
 const summary = (group: Group) => {
   const servers = group.services
     .filter(s => s.kind === 'server')
@@ -69,6 +159,10 @@ export const register: Register = on => {
       name: 'services',
       description: 'Show the services every session has running',
     })
+    await $.command.register({
+      name: 'worktrees',
+      description: "Show this project's worktrees and clean up the finished ones",
+    })
     $.clock.every(POLL_MS, () => void refresh($))
     void refresh($)
 
@@ -80,6 +174,12 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: 'Services' })
 
     return { text: 'Services panel opened.' }
+  })
+
+  on('command.run', { command: 'worktrees' }, async $ => {
+    await openWorktrees($)
+
+    return { text: 'Worktrees panel opened.' }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -137,6 +237,78 @@ export const register: Register = on => {
               label={busy.includes(group.key) ? 'Stopping…' : 'Stop'}
               onPress={() => void stop($, group)}
             />
+          </Box>
+        ))}
+        <Box>
+          <Button key="worktrees" label="Worktrees" dimColor onPress={() => void openWorktrees($)} />
+        </Box>
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: TREES }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const found = await read($, worktrees)
+    const checking = await read($, isChecking)
+    const asked = await read($, confirming)
+    const busy = await read($, removing)
+    const problem = await read($, worktreeError)
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box gap={1} justifyContent="space-between">
+          <Text dimColor>
+            {found?.repo ? `${found.repo}${found.behind > 0 ? ` · ${found.base} is ${found.behind} behind` : ''}` : ''}
+          </Text>
+          <Button key="check" label={checking ? 'Checking…' : 'Check again'} dimColor onPress={() => void checkWorktrees($)} />
+        </Box>
+        {problem !== '' && <Text color="error">{problem}</Text>}
+        {found && found.problem !== '' && <Text color="error">{found.problem}</Text>}
+        {found?.repo === null && <Text dimColor>This session is not in a git repository.</Text>}
+        {found?.allow && (
+          <Box flexDirection="column">
+            <Text bold>This project's .bello.json wants to run:</Text>
+            {found.allow.commands.map(one => (
+              <Text key={one.name}>{one.name}: {one.command}</Text>
+            ))}
+            <Box>
+              <Button key="allow" label="Allow" onPress={() => void allow($, found.allow!.digest)} />
+            </Box>
+          </Box>
+        )}
+        {found?.repo && found.worktrees.length === 0 && <Text dimColor>No worktrees.</Text>}
+        {found?.worktrees.map(one => (
+          <Box key={one.path} flexDirection="column">
+            <Box gap={1} justifyContent="space-between">
+              <Box flexDirection="column">
+                <Text bold>
+                  {one.branch || folder(one)}
+                  {one.isCurrent ? <Text dimColor> (this session)</Text> : ''}
+                </Text>
+                <Text color={isSafe(one) && one.changes === 0 ? 'success' : undefined}>{state(one, found.base)}</Text>
+                <Text dimColor>{one.path}</Text>
+              </Box>
+              {!one.isCurrent && one.changes === 0 && asked !== one.path && (
+                <Button
+                  key={`clean ${one.path}`}
+                  label={busy.includes(one.path) ? 'Cleaning up…' : 'Clean up'}
+                  onPress={() => void (busy.includes(one.path) || update($, confirming, () => one.path))}
+                />
+              )}
+            </Box>
+            {asked === one.path && (
+              <Box gap={1} justifyContent="space-between">
+                <Text color="warning">{consequence(one)}</Text>
+                <Box gap={1}>
+                  <Button key={`keep ${one.path}`} label="Keep" dimColor onPress={() => void update($, confirming, () => '')} />
+                  <Button
+                    key={`delete ${one.path}`}
+                    label={isSafe(one) ? 'Delete' : 'Delete anyway'}
+                    onPress={() => void cleanUp($, one)}
+                  />
+                </Box>
+              </Box>
+            )}
           </Box>
         ))}
       </Box>

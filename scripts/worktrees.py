@@ -1,0 +1,618 @@
+#!/usr/bin/env python3
+"""Create, list and remove git worktrees that each have their own ports, services and data.
+
+  worktrees.py new <branch> [base]    create a worktree, then run "start" and "setup"
+  worktrees.py setup <branch>         run "start" and "setup" again in it
+  worktrees.py list [--online]        JSON: the worktrees and whether each is merged
+  worktrees.py rm <branch or path> [--unmerged] [--tip <commit>]
+                                      stop its services, run "teardown", remove it
+  worktrees.py settings               JSON: the project's settings, defaults included
+  worktrees.py trust [digest]         allow the commands in the project's settings
+
+Settings are in .bello.json in the main checkout; see the README.
+"""
+import fcntl
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+
+import services
+import settings
+from settings import Problem
+
+BLOCK = ("# >>> bello (this worktree's own values)", "# <<< bello")
+COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
+
+
+def run(argv, cwd, timeout=30, env=None):
+    """Run without a terminal, so nothing can stop to ask for a password."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
+    try:
+        return subprocess.run(argv, cwd=cwd, env=env, timeout=timeout, text=True, errors="replace",
+                              capture_output=True, stdin=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(argv, 127, "", str(e))
+
+
+def git(cwd, *args, timeout=30):
+    return run(["git", *args], cwd, timeout)
+
+
+def out(cwd, *args):
+    """What git printed, or None if it failed."""
+    ran = git(cwd, *args)
+    return ran.stdout.strip() if ran.returncode == 0 else None
+
+
+def last_line(ran):
+    lines = (ran.stderr.strip() or ran.stdout.strip()).splitlines()
+    return lines[-1] if lines else f"exit code {ran.returncode}"
+
+
+def under(path, folder):
+    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def slugify(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+# The project
+
+class Project:
+    def __init__(self, cwd):
+        listed = out(cwd, "worktree", "list", "--porcelain")
+        if listed is None:
+            raise Problem("not in a git repository")
+        self.trees = []
+        for part in listed.split("\n\n"):
+            fields = dict(line.partition(" ")[::2] for line in part.splitlines())
+            if "bare" in fields:
+                raise Problem("bare repositories are not supported")
+            self.trees.append({
+                "path": fields["worktree"],
+                "tip": fields.get("HEAD", ""),
+                "branch": fields.get("branch", "").removeprefix("refs/heads/"),
+            })
+        self.main = self.trees[0]["path"]
+        self.trees = [t for t in self.trees if os.path.isdir(t["path"])]
+        self.name = os.path.basename(self.main)
+        self.common = os.path.realpath(os.path.join(cwd, out(cwd, "rev-parse", "--git-common-dir")))
+        self.problem = ""
+        try:
+            self.settings = settings.load(self.main)
+        except Problem as e:
+            self.settings, self.problem = dict(settings.DEFAULTS), str(e)
+        self.remote, self.base = self.find_base()
+
+    def find_base(self):
+        remotes = (out(self.main, "remote") or "").split()
+        remote = "origin" if "origin" in remotes else (remotes or [""])[0]
+        base = self.settings["base"]
+        if not base and remote:
+            head = out(self.main, "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD")
+            base = (head or "").removeprefix(f"{remote}/")
+        if not base:
+            names = ("main", "master", self.trees[0]["branch"])
+            base = next((n for n in names if n and self.has(f"refs/heads/{n}")), "main")
+        return remote, base
+
+    def has(self, ref):
+        return git(self.main, "show-ref", "--verify", "--quiet", ref).returncode == 0
+
+    def bases(self):
+        refs = [f"refs/heads/{self.base}", f"refs/remotes/{self.remote}/{self.base}"]
+        return [ref for ref in refs if self.has(ref)]
+
+    def fetch(self):
+        if not self.remote:
+            return ""
+        ran = git(self.main, "fetch", "--quiet", self.remote, self.base, timeout=45)
+        return "" if ran.returncode == 0 else f"can't fetch {self.base}: {last_line(ran)}"
+
+    def usable(self):
+        """Fail unless the settings are valid and their commands allowed."""
+        if self.problem:
+            raise Problem(self.problem)
+        if not settings.is_trusted(self.main, self.settings):
+            raise Problem(f"the commands in {settings.FILE} are not allowed yet: "
+                          "open /worktrees, read them and press Allow")
+
+    def tree(self, name):
+        for t in self.trees:
+            if t["path"] == self.main:
+                continue
+            if name == t["branch"] or os.path.realpath(name) == os.path.realpath(t["path"]):
+                return t
+        raise Problem(f"no worktree for {name}")
+
+
+# What bello wrote down about a worktree it made. It lives in git's own folder for
+# that worktree, so it never shows up as a change and goes away with the worktree.
+
+def record_path(path):
+    return os.path.join(out(path, "rev-parse", "--absolute-git-dir") or path, "bello.json")
+
+
+def record(path):
+    try:
+        with open(record_path(path), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+# Is it merged?
+
+def ancestor(cwd, commit, ref):
+    return git(cwd, "merge-base", "--is-ancestor", commit, ref).returncode == 0
+
+
+def merged_in_git(project, tree):
+    """'yes', 'empty' (no commits of its own) or 'unknown'. Git alone can't prove a no."""
+    cwd, tip = project.main, tree["tip"]
+    for ref in project.bases():
+        if ancestor(cwd, tip, ref):
+            line = (out(cwd, "rev-list", "--first-parent", ref) or "").split()
+            if tip not in line:
+                return "yes"
+            # On the base's own line: a fast-forward merge, or a branch nobody has
+            # committed to. The branch's first reflog entry tells which.
+            log = (out(cwd, "reflog", "show", "--format=%H", f"refs/heads/{tree['branch']}") or "").split()
+            return "yes" if tree["branch"] and log and log[-1] != tip else "empty"
+        # A squash or rebase leaves other commits with the same change. Make the
+        # squashed commit ourselves and ask git whether the base has its like.
+        fork = out(cwd, "merge-base", tip, ref)
+        if not fork or git(cwd, "diff", "--quiet", fork, tip).returncode != 1:
+            continue
+        who = {f"GIT_{r}_{k}": v for r in ("AUTHOR", "COMMITTER")
+               for k, v in (("NAME", "bello"), ("EMAIL", "bello@localhost"))}
+        made = run(["git", "commit-tree", f"{tip}^{{tree}}", "-p", fork, "-m", "squash"], cwd, env=who)
+        if (out(cwd, "cherry", ref, made.stdout.strip()) or "+").startswith("-"):
+            return "yes"
+        picked = (out(cwd, "cherry", ref, tip) or "+").splitlines()
+        if all(line.startswith("-") for line in picked):
+            return "yes"
+    return "unknown"
+
+
+def forge(project):
+    kind = project.settings["forge"]
+    if kind != "auto":
+        return kind
+    url = out(project.main, "remote", "get-url", project.remote) if project.remote else ""
+    host = re.sub(r"^\w+://", "", url or "")
+    host = re.sub(r"^[^/@]*@", "", host)
+    host = re.split(r"[/:]", host)[0].lower()
+    return next((k for k in ("github", "gitlab") if k in host), "none")
+
+
+def merged_on_forge(project, tree):
+    """Ask GitHub or GitLab for merged requests of this branch, through gh or glab."""
+    kind, branch = forge(project), tree["branch"]
+    if kind == "none" or not branch:
+        return "unknown"
+    if kind == "github":
+        ran = run(["gh", "pr", "list", "--state", "merged", "--head", branch, "--base", project.base,
+                   "--json", "headRefOid"], project.main)
+        field = "headRefOid"
+    else:
+        query = urllib.parse.urlencode(
+            {"state": "merged", "source_branch": branch, "target_branch": project.base})
+        ran = run(["glab", "api", f"projects/:fullpath/merge_requests?{query}"], project.main)
+        field = "sha"
+    try:
+        heads = [request[field] for request in json.loads(ran.stdout)] if ran.returncode == 0 else None
+    except (ValueError, KeyError, TypeError):
+        heads = None
+    if heads is None:
+        return "unknown"
+    # A branch name can be used twice, and work can go on after a merge, so only a
+    # request that held this very commit counts.
+    return "yes" if any(h == tree["tip"] or ancestor(project.main, tree["tip"], h) for h in heads) else "no"
+
+
+def merged(project, tree, online):
+    state = merged_in_git(project, tree)
+    if state != "unknown" or not online:
+        return state
+    command = project.settings["merged"]
+    if command:
+        if not settings.is_trusted(project.main, project.settings):
+            return "unknown"
+        env = {"BELLO_BRANCH": tree["branch"], "BELLO_BASE": project.base, "BELLO_TIP": tree["tip"]}
+        code = run(["sh", "-c", command], project.main, env=env).returncode
+        return {0: "yes", 1: "no"}.get(code, "unknown")
+    return merged_on_forge(project, tree)
+
+
+# What runs in it
+
+def running(path):
+    servers = [(pid, name) for pid, name, _, cwd, _ in services.servers() if under(cwd, path)]
+    boxes = [cid for cid, _, folder in services.containers() if under(folder, path)]
+    return servers, boxes
+
+
+def claude_inside(path):
+    for pid in filter(str.isdigit, os.listdir("/proc") if os.path.isdir("/proc") else []):
+        try:
+            if services.read(f"/proc/{pid}/comm").strip() == "claude" and \
+                    under(os.readlink(f"/proc/{pid}/cwd"), path):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def dirty(path):
+    ran = git(path, "status", "--porcelain")
+    if ran.returncode != 0:
+        raise Problem(f"can't read the state of {path}: {last_line(ran)}")
+    return len(ran.stdout.splitlines())
+
+
+# Ports and variables
+
+def assignments(text):
+    found = re.findall(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$", text, re.M)
+    return {name: value.strip("'\"") for name, value in found}
+
+
+def ports_at(rules, n):
+    found = {}
+    for name, rule in rules.items():
+        start, step = settings.PORT.fullmatch(rule).groups()
+        found[name] = int(start) + (0 if step is None else int(step or 1) * n)
+    return found
+
+
+def used_ports(project):
+    rules, used = project.settings["ports"], set(ports_at(project.settings["ports"], 0).values())
+    for t in project.trees:
+        values = assignments(services.read(os.path.join(t["path"], project.settings["envFile"])))
+        values.update((record(t["path"]) or {}).get("env", {}))
+        used.update(int(values[name]) for name in rules if values.get(name, "").isdigit())
+    return used
+
+
+def is_free(port):
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", port))
+            return True
+        except OSError:
+            return False
+
+
+def pick_ports(project):
+    rules = project.settings["ports"]
+    fixed = [name for name, rule in rules.items() if settings.PORT.fullmatch(rule).group(2) is None]
+    if fixed:
+        raise Problem(f"port {fixed[0]} is the same in every worktree; add \"+n\" to it")
+    used = used_ports(project)
+    taken = {int((record(t["path"]) or {}).get("n", 0)) for t in project.trees}
+    for n in range(1, 500):
+        ports = ports_at(rules, n)
+        values = list(ports.values())
+        if n not in taken and len(set(values)) == len(values) and not used & set(values) \
+                and max(values, default=0) < 65536 and all(map(is_free, values)):
+            return n, ports
+    raise Problem("no free ports found")
+
+
+def fill(template, values):
+    def value(match):
+        if match.group(1) not in values:
+            raise Problem(f"unknown {match.group(0)} in {template!r}")
+        return str(values[match.group(1)])
+    return re.sub(r"\{(\w+)\}", value, template)
+
+
+def quoted(value):
+    if re.fullmatch(r"[\w./:@%+,=-]*", value):
+        return value
+    if "'" in value or "\n" in value:
+        raise Problem(f"can't write {value!r} to an env file: it holds a quote or a line break")
+    return f"'{value}'"
+
+
+def write_env(project, path, values):
+    name = project.settings["envFile"]
+    source, target = os.path.join(project.main, name), os.path.join(path, name)
+    text = services.read(source)
+    export = "export " if re.search(r"^export ", text, re.M) else ""
+    ours = "|".join(map(re.escape, values)) or "(?!)"
+    kept = [line for line in text.splitlines() if not re.match(rf"\s*(?:export\s+)?(?:{ours})\s*=", line)]
+    block = [BLOCK[0], *(f"{export}{k}={quoted(v)}" for k, v in values.items()), BLOCK[1]]
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    mode = os.stat(source).st_mode & 0o777 if os.path.exists(source) else 0o600
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join([*kept, "", *block]).lstrip("\n") + "\n")
+
+
+def command_env(project, tree, values):
+    return {
+        "COMPOSE_PROJECT_NAME": slugify(os.path.basename(tree["path"])), **values,
+        "BELLO_BRANCH": tree["branch"], "BELLO_BASE": project.base,
+        "BELLO_MAIN": project.main, "BELLO_WORKTREE": tree["path"],
+    }
+
+
+def main_compose_names(project):
+    values = assignments(services.read(os.path.join(project.main, project.settings["envFile"])))
+    values = {**assignments(services.read(os.path.join(project.main, ".env"))), **values}
+    return {values.get("COMPOSE_PROJECT_NAME", ""), re.sub(r"[^a-z0-9_-]", "", project.name.lower())}
+
+
+# Commands
+
+def new(project, branch, start=""):
+    project.usable()
+    s, main = project.settings, project.main
+    if branch.startswith("-") or git(main, "check-ref-format", "--branch", branch).returncode != 0:
+        raise Problem(f"{branch!r} is not a valid branch name")
+    names = {"repo": project.name, "branch": slugify(branch)}
+    if not names["branch"]:
+        raise Problem("the branch name needs a letter or a digit")
+    names["slug"] = f"{slugify(project.name)}-{names['branch']}"
+    names["slug_"] = names["slug"].replace("-", "_")
+    path = os.path.normpath(os.path.join(main, fill(s["path"], names)))
+    if os.path.lexists(path):
+        raise Problem(f"{path} already exists")
+
+    has_env = os.path.exists(os.path.join(main, s["envFile"]))
+    wants_env = bool(s["ports"] or s["env"])
+    if (has_env or wants_env) and git(main, "check-ignore", "-q", s["envFile"]).returncode != 0:
+        if wants_env:
+            raise Problem(f"add {s['envFile']} to .gitignore first: bello writes a worktree's ports to it")
+        has_env = False
+
+    note = project.fetch()
+    if note:
+        print(f"note: {note}", file=sys.stderr)
+    # One at a time, so two sessions can't pick the same ports.
+    with open(os.path.join(project.common, "bello.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        project.trees = Project(main).trees
+        n, ports = pick_ports(project)
+        values = {name: str(port) for name, port in ports.items()}
+        if any(os.path.exists(os.path.join(main, f)) for f in COMPOSE_FILES):
+            values["COMPOSE_PROJECT_NAME"] = names["slug"]
+        for name, template in s["env"].items():
+            values[name] = fill(template, {**names, "n": n, **ports})
+        for value in values.values():
+            quoted(value)
+        if values.get("COMPOSE_PROJECT_NAME") in main_compose_names(project):
+            raise Problem("COMPOSE_PROJECT_NAME must differ from the main checkout's; use {slug}")
+
+        remote = f"refs/remotes/{project.remote}/{branch}"
+        if project.has(f"refs/heads/{branch}"):
+            args = [path, branch]
+        elif project.remote and project.has(remote):
+            args = ["--track", "-b", branch, path, f"{project.remote}/{branch}"]
+        else:
+            args = ["--no-track", "-b", branch, path, start or newest_base(project)]
+        ran = git(main, "worktree", "add", *args, timeout=300)
+        if ran.returncode != 0:
+            raise Problem(last_line(ran))
+        with open(record_path(path), "w", encoding="utf-8") as f:
+            json.dump({"n": n, "env": values, "session": os.environ.get("CLAUDE_CODE_SESSION_ID")}, f)
+        if has_env or wants_env:
+            write_env(project, path, values)
+
+    for item in s["copy"]:
+        source, target = os.path.join(main, item), os.path.join(path, item)
+        if os.path.lexists(source) and not os.path.lexists(target):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            ran = run(["cp", "-a", source, target], main, timeout=900)
+            if ran.returncode != 0:
+                raise Problem(f"can't copy {item}: {last_line(ran)}")
+    print(f"created {path}")
+    for name, port in ports.items():
+        print(f"  {name}={port}")
+    setup(project, {"path": path, "branch": branch})
+
+
+def newest_base(project):
+    refs = project.bases()
+    if not refs:
+        raise Problem(f"no branch {project.base} to start from; set \"base\" in {settings.FILE}")
+    # The local base is often behind the remote one; start from whichever has more.
+    return refs[-1] if ancestor(project.main, refs[0], refs[-1]) else refs[0]
+
+
+def setup(project, tree):
+    project.usable()
+    made = record(tree["path"])
+    if made is None:
+        raise Problem("bello did not create this worktree, so it has no ports of its own")
+    env = {**os.environ, **command_env(project, tree, made["env"])}
+    for name in ("start", "setup"):
+        command = project.settings[name]
+        if not command:
+            continue
+        print(f"{name}: {command}", flush=True)
+        if subprocess.run(["sh", "-c", command], cwd=tree["path"], env=env).returncode != 0:
+            raise Problem(f"\"{name}\" failed in {tree['path']}; fix the cause, then run: "
+                          f"worktrees.py setup {tree['branch']}")
+    print(f"ready: {tree['path']}")
+
+
+def listing(cwd, online):
+    try:
+        project = Project(cwd)
+    except Problem:
+        return {"repo": None, "base": "", "behind": 0, "problem": "", "allow": None, "worktrees": []}
+    note = project.fetch() if online else ""
+
+    def row(tree):
+        made = record(tree["path"]) or {}
+        servers, boxes = running(tree["path"])
+        try:
+            changes = dirty(tree["path"])
+        except Problem:
+            changes = -1
+        return {
+            **tree,
+            "ports": [int(v) for k, v in made.get("env", {}).items() if k in project.settings["ports"]],
+            "changes": changes,
+            "merged": merged(project, tree, online),
+            "running": len(servers) + len(boxes),
+            "isCurrent": under(cwd, tree["path"]),
+            "hasTeardown": bool(made and project.settings["teardown"]),
+        }
+
+    with ThreadPoolExecutor(8) as pool:
+        rows = list(pool.map(row, [t for t in project.trees if t["path"] != project.main]))
+    refs, behind = project.bases(), 0
+    if len(refs) == 2:
+        behind = int(out(project.main, "rev-list", "--count", f"{refs[0]}..{refs[1]}") or 0)
+    allow = None
+    if not project.problem and not settings.is_trusted(project.main, project.settings):
+        allow = {"digest": settings.digest(project.settings),
+                 "commands": settings.commands(project.settings)}
+    return {"repo": project.name, "base": project.base, "behind": behind,
+            "problem": project.problem or note, "allow": allow, "worktrees": rows}
+
+
+def stop_all(path):
+    servers, boxes = running(path)
+    for pid, _ in servers:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if boxes:
+        run(["docker", "stop", *boxes], path, timeout=90)
+    for _ in range(20):
+        servers, boxes = running(path)
+        if not servers and not boxes:
+            return
+        time.sleep(0.5)
+    raise Problem("some services did not stop; nothing was removed")
+
+
+def remove(project, tree, cwd, allow_unmerged, tip):
+    project.usable()
+    path, branch, s = tree["path"], tree["branch"], project.settings
+    if under(cwd, path):
+        raise Problem("this session is in that worktree; leave it first")
+    if claude_inside(path):
+        raise Problem("a Claude session is open in that worktree; close it first")
+    if tip and tip != tree["tip"]:
+        raise Problem("the branch has changed since you looked; check it again")
+    changes = dirty(path)
+    if changes:
+        raise Problem(f"{changes} uncommitted change{'s' if changes > 1 else ''} in {path}; nothing was removed")
+    project.fetch()
+    state = merged(project, tree, online=True)
+    if state in ("no", "unknown"):
+        if not branch:
+            raise Problem("its commits are on no branch and would be lost; make a branch first")
+        if not allow_unmerged:
+            raise Problem(f"can't confirm that {branch} is merged; nothing was removed")
+
+    notes = []
+    made = record(path)
+    stop_all(path)
+    if s["teardown"] and made:
+        # Only for worktrees bello made: another one may share the main checkout's data.
+        env = command_env(project, tree, made["env"])
+        if env["COMPOSE_PROJECT_NAME"] in main_compose_names(project):
+            raise Problem("it shares the main checkout's Compose project, so \"teardown\" was not run")
+        ran = run(["sh", "-c", s["teardown"]], path, timeout=240, env=env)
+        if ran.returncode != 0:
+            raise Problem(f"\"teardown\" failed, so the worktree was kept: {last_line(ran)}")
+    elif s["teardown"]:
+        notes.append("bello did not create it, so its services were stopped but their data kept")
+    ran = git(project.main, "worktree", "remove", path, timeout=300)
+    if ran.returncode != 0:
+        raise Problem(last_line(ran))
+    if branch and state == "yes" and s["deleteBranch"] and branch != project.base:
+        ran = git(project.main, "branch", "-D", "--", branch)
+        notes.append(f"branch {branch} deleted" if ran.returncode == 0 else last_line(ran))
+    elif branch:
+        notes.append(f"branch {branch} kept")
+    if state == "yes":
+        notes.extend(update_base(project))
+    return {"removed": path, "notes": notes}
+
+
+def update_base(project):
+    refs = project.bases()
+    if len(refs) < 2 or not ancestor(project.main, refs[0], refs[1]):
+        return []
+    count = int(out(project.main, "rev-list", "--count", f"{refs[0]}..{refs[1]}") or 0)
+    if not count:
+        return []
+    if out(project.main, "symbolic-ref", "--short", "HEAD") != project.base:
+        return [f"{project.base} is {count} behind"]
+    ran = git(project.main, "merge", "--ff-only", "--quiet", refs[1], timeout=120)
+    return [f"{project.base} updated" if ran.returncode == 0 else f"{project.base} is {count} behind"]
+
+
+def trust(project, seen):
+    if project.problem:
+        raise Problem(project.problem)
+    if seen:
+        if seen != settings.digest(project.settings):
+            raise Problem("the settings have changed since you read them; check them again")
+    else:
+        if not sys.stdin.isatty():
+            raise Problem("a person has to allow these: open /worktrees and press Allow")
+        for c in settings.commands(project.settings):
+            print(f"{c['name']}: {c['command']}")
+        if input("Allow bello to run these commands for this project? [y/N] ").strip().lower() != "y":
+            raise Problem("not allowed")
+    settings.trust(project.main, project.settings)
+    return {"trusted": True}
+
+
+def main(args):
+    cwd = os.getcwd()
+    online, unmerged = "--online" in args, "--unmerged" in args
+    args = [a for a in args if a not in ("--online", "--unmerged")]
+    tip = ""
+    if "--tip" in args[:-1]:
+        at = args.index("--tip")
+        tip = args[at + 1]
+        del args[at:at + 2]
+    command, rest = (args or [""])[0], args[1:]
+    if command == "list" and not rest:
+        return listing(cwd, online)
+    if command == "settings" and not rest:
+        project = Project(cwd)
+        if project.problem:
+            raise Problem(project.problem)
+        return {**project.settings, "base": project.base, "main": project.main, "forge": forge(project)}
+    if command == "trust" and len(rest) < 2:
+        return trust(Project(cwd), "".join(rest))
+    if command == "new" and len(rest) in (1, 2):
+        return new(Project(cwd), *rest)
+    if command == "setup" and len(rest) == 1:
+        project = Project(cwd)
+        return setup(project, project.tree(rest[0]))
+    if command == "rm" and len(rest) == 1:
+        project = Project(cwd)
+        return remove(project, project.tree(rest[0]), cwd, unmerged, tip)
+    sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        result = main(sys.argv[1:])
+        if result is not None:
+            print(json.dumps(result))
+    except Problem as e:
+        sys.exit(f"error: {e}")
