@@ -12,14 +12,14 @@ A strip above the prompt shows the current session's services:
 
 ## Features
 
-- **See and stop what's running.** The strip shows this session's dev servers and containers, and how many other sessions have something running. **Show all**, or `/services`, opens a panel that lists every session with something running, each with its own Stop button. Servers are matched by the session id Claude Code gives them, or by their folder; containers by their folder. More: [how it decides](#how-it-decides-whose-service-it-is), [what Stop does](#what-stop-does).
-- **A worktree per feature.** In a project set up for bello, ask for a feature or a fix on the base branch and Claude offers a new git worktree before its first edit. The worktree gets the ports, services, database and dependencies your settings describe. To skip the question, say "start a feature for the login page". More: [Worktrees](#worktrees).
-- **Setup by Claude.** Type `/bello:setup`. Claude reads the project, writes its `.bello.json` and shows any other change the project needs as one diff. If you say yes, it makes the changes and commits them; you can also have them made without a commit, or change nothing. More: [Getting started](#getting-started).
-- **Every worktree at a glance.** `/worktrees` shows whether each one is merged, its uncommitted changes, its ports and how many services it is running. **Clean up** asks first, then stops the worktree's services and deletes its folder and, if your settings say so, its database. It refuses if there is uncommitted work or a Claude session is open there, and warns you if it can't confirm the merge. More: [what Clean up does](#what-clean-up-does).
-- **Finish a branch.** Say "finish it". Claude has the branch reviewed, tidies its commits and keeps a backup branch. Then it offers to push and open a GitHub pull request or a GitLab merge request, or to merge locally if the project uses neither. It pushes nothing without your yes. Once it's merged, say "clean it up". More: [Worktrees](#worktrees).
-- **Knows what was merged.** bello recognises merge commits, squashes and rebases from git. If git can't tell, it asks GitHub or GitLab through `gh` or `glab`. It checks when you open `/worktrees` or clean up a worktree. To use your own check in place of theirs, set [`merged`](#worktrees).
-- **Asks before running a project's commands.** bello shows the `start`, `setup`, `teardown` and `merged` commands from the project's settings above the prompt, and runs none of them until you press **Allow**. It asks once per project, and again if the settings change. More: [Worktrees](#worktrees).
-- **Works with any stack.** Each project lists its ports, variables and commands in `.bello.json`, and `BELLO_*` variables override any setting. Start from the [examples for Node, React, Django and Phoenix](examples), or see [all the settings](#worktrees).
+- **See what's running, and stop it.** `/services` lists every session with something running, each with [its own Stop button](#what-stop-does).
+- **One feature, one worktree.** Ask for a feature, and Claude offers [a worktree](#worktrees) with its own ports, services, database and dependencies.
+- **Setup in one command.** `/bello:setup` writes your `.bello.json`, shows any other change as one diff, and commits on your yes.
+- **Clean up without losing work.** `/worktrees` shows what's merged, uncommitted or running. [Clean up](#what-clean-up-does) refuses if there is uncommitted work.
+- **From done to pull request.** Say "finish it" for a review, tidy commits and an offer to open a pull or merge request, or merge locally. Nothing is pushed without your yes.
+- **Knows what's merged.** Merge commits, squashes and rebases, from git first, then `gh` or `glab`.
+- **You allow the commands.** bello runs none of a project's `start`, `setup`, `teardown` or `merged` commands until you press **Allow**.
+- **Any stack.** Describe yours in [`.bello.json`](#worktrees), override it with `BELLO_*`, or start from [an example](examples).
 
 ## Install
 
