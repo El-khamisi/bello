@@ -50,11 +50,11 @@ To only see and stop what's running, skip all of that and type `/services`.
 
 ## Requirements
 
-Linux only for now: it reads `/proc` and uses `ss`. It also needs Python 3, and Docker if you want containers listed. To ask GitHub or GitLab whether a branch was merged, it uses `gh` or `glab`, signed in.
+Linux or macOS. It finds what is running with `/proc` and `ss` on Linux, and with `lsof` and `ps` on macOS. It also needs Python 3.9 or later (on macOS, `xcode-select --install` includes it), and Docker if you want containers listed. To ask GitHub or GitLab whether a branch was merged, it uses `gh` or `glab`, signed in.
 
 ## How it decides whose service it is
 
-- **Servers:** any process of yours listening on a TCP port below the ephemeral range (usually 32768). Claude Code puts the session's id in the environment of what it starts, so the match is exact. Otherwise the process goes by its git folder.
+- **Servers:** any process of yours listening on a TCP port below the ephemeral range (usually 32768 on Linux and 49152 on macOS). Claude Code puts the session's id in the environment of what it starts, so the match is exact. macOS hides the environment of some programs. Without the id, the process goes by its git folder.
 - **Containers:** Docker Compose containers go by their project folder, since they carry no session id. Worktrees made with bello are matched to the session that made them. To tie any other folder to a session, put this line in its `.env`:
 
   ```
@@ -109,7 +109,7 @@ Any setting can be overridden by a variable: `BELLO_BASE`, `BELLO_ENV_FILE`, or 
 
 It asks first. Then it stops the worktree's services, runs `teardown`, deletes the folder with its ignored files, and brings your local base branch up to date if the work was merged.
 
-- It refuses if there is uncommitted work, or a Claude session is open in the worktree.
+- It refuses if there is uncommitted work, if a Claude session is open in the worktree, or if it can't check what is running there.
 - It recognises merge commits, squashes and rebases from git, then asks GitHub or GitLab. If it can't confirm the merge, it warns you and keeps the branch.
 - It runs `teardown` only for worktrees bello made, because others may share your main checkout's database.
 
@@ -117,7 +117,7 @@ Claude Code asks for your approval when a session enters a worktree outside `.cl
 
 ## Privacy
 
-bello sends nothing about you anywhere. Opening `/worktrees`, creating a worktree and cleaning one up run `git fetch`, and may ask GitHub or GitLab about your branches through `gh` or `glab`. Everything else stays on your machine. To show session titles it reads the Claude desktop app's session files in `~/.config/Claude`. Without them it shows a short session id.
+bello sends nothing about you anywhere. Opening `/worktrees`, creating a worktree and cleaning one up run `git fetch`, and may ask GitHub or GitLab about your branches through `gh` or `glab`. Everything else stays on your machine. To show session titles it reads the Claude desktop app's session files in `~/.config/Claude`, or `~/Library/Application Support/Claude` on macOS. Without them it shows a short session id.
 
 ## Not listed
 

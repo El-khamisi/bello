@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find and stop the dev services each Claude session has running (Linux).
+"""Find and stop the dev services each Claude session has running (Linux and macOS).
 
   services.py list              JSON: groups of services, one per session or folder
   services.py stop <group key>  stop that group's servers and containers
@@ -19,15 +19,28 @@ import subprocess
 import sys
 import time
 
+MAC = sys.platform == "darwin"
 HOME = os.path.expanduser("~")
-SKIP = {"claude", "claude-desktop", "epmd", "docker-proxy", "sshd", "code"}
+SKIP = {"claude", "claude-desktop", "com.docker.backend", "epmd", "docker-proxy", "sshd", "code"}
 NAMES = {"beam.smp": "Phoenix"}
+
+
+class Unseen(Exception):
+    """What is running could not be read, which is not the same as nothing running."""
+
+
+def look(*argv):
+    try:
+        # No check of the exit code: lsof also fails when it finds nothing.
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unseen(f"can't run {argv[0]}: {e}")
 
 
 def run(*argv):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=20).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        return look(*argv)
+    except Unseen:
         return ""
 
 
@@ -42,7 +55,8 @@ def read(path):
 def app_sessions():
     """Claude Code session id -> (key, title), from the desktop app's session files."""
     found = {}
-    for path in glob.glob(f"{HOME}/.config/Claude/claude-code-sessions/**/*.json", recursive=True):
+    app = f"{HOME}/Library/Application Support" if MAC else f"{HOME}/.config"
+    for path in glob.glob(f"{app}/Claude/claude-code-sessions/**/*.json", recursive=True):
         try:
             s = json.loads(read(path))
             ids = [s.get("cliSessionId"), *(s.get("priorCliSessionIds") or [])]
@@ -86,21 +100,83 @@ def repo_root(path):
     return None
 
 
+# Reading processes. Linux has /proc and ss; macOS has lsof and ps.
+
+def listeners():
+    """(pid, name, port) for each of your processes that listens on a TCP port."""
+    if not MAC:
+        for line in look("ss", "-Hltnp").splitlines():
+            port = int(line.split()[3].rsplit(":", 1)[1])
+            for name, pid in re.findall(r'\("([^"]+)",pid=(\d+)', line):
+                yield int(pid), name, port
+        return
+    pid = name = None
+    for line in look("lsof", "-nP", "+c", "0", "-a", "-u", str(os.getuid()),
+                     "-iTCP", "-sTCP:LISTEN", "-Fpcn").splitlines():
+        kind, value = line[:1], line[1:]
+        if kind == "p":
+            pid = int(value)
+        elif kind == "c":
+            name = value
+        elif kind == "n" and value.rpartition(":")[2].isdigit():
+            yield pid, name, int(value.rpartition(":")[2])
+
+
+def folders(pids):
+    """pid -> the folder it runs in, for those that can be read."""
+    found = {}
+    if not MAC:
+        for pid in pids:
+            try:
+                found[pid] = os.readlink(f"/proc/{pid}/cwd")
+            except OSError:
+                pass
+    elif pids:
+        pid = None
+        for line in look("lsof", "-a", "-d", "cwd", "-p", ",".join(map(str, pids)), "-Fpn").splitlines():
+            if line[:1] == "p":
+                pid = int(line[1:])
+            elif line[:1] == "n":
+                found[pid] = line[1:]
+    return found
+
+
+def session_of(pid):
+    """The Claude session that started it. macOS hides this for some programs."""
+    if MAC:
+        found = re.search(r"(?:^|\s)CLAUDE_CODE_SESSION_ID=(\S+)", run("ps", "-Eww", "-o", "command=", "-p", str(pid)))
+    else:
+        found = re.search(r"(?:^|\0)CLAUDE_CODE_SESSION_ID=([^\0]+)", read(f"/proc/{pid}/environ"))
+    return found and found.group(1)
+
+
+def claudes():
+    """The pids of running Claude Code sessions."""
+    if MAC:
+        lines = look("ps", "-xww", "-o", "pid=,args=").splitlines()
+        ours = re.compile(r"\s*(\d+)\s+(?:\S*/)?(?:.*/claude/versions/|.*/claude-code/|claude(?:\s|$))")
+        return [int(m.group(1)) for m in map(ours.match, lines) if m]
+    if not os.path.isdir("/proc"):
+        raise Unseen("can't read /proc")
+    return [int(pid) for pid in os.listdir("/proc")
+            if pid.isdigit() and read(f"/proc/{pid}/comm").strip() == "claude"]
+
+
+def first_ephemeral_port():
+    found = run("sysctl", "-n", "net.inet.ip.portrange.first") if MAC else \
+        read("/proc/sys/net/ipv4/ip_local_port_range")
+    return int((found.split() or ["49152" if MAC else "32768"])[0])
+
+
 def servers():
-    low = int((read("/proc/sys/net/ipv4/ip_local_port_range").split() or ["32768"])[0])
-    ports = {}
-    for line in run("ss", "-Hltnp").splitlines():
-        port = int(line.split()[3].rsplit(":", 1)[1])
-        for name, pid in re.findall(r'\("([^"]+)",pid=(\d+)', line):
-            if port < low and name not in SKIP:
-                ports.setdefault((int(pid), name), set()).add(port)
+    low, ports = first_ephemeral_port(), {}
+    for pid, name, port in listeners():
+        if port < low and name not in SKIP:
+            ports.setdefault((pid, name), set()).add(port)
+    cwds = folders([pid for pid, _ in ports])
     for (pid, name), used in ports.items():
-        try:
-            cwd = os.readlink(f"/proc/{pid}/cwd")
-        except OSError:
-            continue
-        env = re.search(r"(?:^|\0)CLAUDE_CODE_SESSION_ID=([^\0]+)", read(f"/proc/{pid}/environ"))
-        yield pid, NAMES.get(name, name), sorted(used), cwd, env and env.group(1)
+        if pid in cwds:
+            yield pid, NAMES.get(name, name), sorted(used), cwds[pid], session_of(pid)
 
 
 def containers():
@@ -160,10 +236,17 @@ def stop(key):
     return {"stopped": len(wanted) - len(left), "failed": [s["name"] for s in left]}
 
 
-if __name__ == "__main__":
+def main():
     if sys.argv[1:] == ["list"]:
         print(json.dumps(scan()))
     elif len(sys.argv) == 3 and sys.argv[1] == "stop":
         print(json.dumps(stop(sys.argv[2])))
     else:
         sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Unseen as e:
+        sys.exit(f"error: {e}")
