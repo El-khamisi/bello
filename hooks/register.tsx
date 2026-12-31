@@ -5,10 +5,6 @@ import type { Group, Snapshot, Worktree, Worktrees } from '../types'
 
 const PANE = 'services'
 const TREES = 'worktrees'
-const COMMANDS = [
-  { name: 'services', description: 'Show the services every session has running' },
-  { name: 'worktrees', description: "Show this project's worktrees and clean up the finished ones" },
-]
 const POLL_MS = 10_000
 const EMPTY: Snapshot = { current: null, groups: [] }
 
@@ -159,16 +155,14 @@ const summary = (group: Group) => {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    // Another plugin can own a name already. Lose that command, not the rest of bello.
-    const taken: string[] = []
-    for (const command of COMMANDS) {
-      try {
-        await $.command.register(command)
-      } catch {
-        taken.push(`/${command.name}`)
-      }
-    }
-    if (taken.length > 0) $.ui.toast(`bello: another plugin already uses ${taken.join(' and ')}`)
+    await $.command.register({
+      name: 'services',
+      description: 'Show the services every session has running',
+    })
+    await $.command.register({
+      name: 'worktrees',
+      description: "Show this project's worktrees and clean up the finished ones",
+    })
     $.clock.every(POLL_MS, () => void refresh($))
     void refresh($)
 
