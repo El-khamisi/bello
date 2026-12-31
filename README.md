@@ -1,4 +1,4 @@
-<img src=".claude-plugin/icon.png" alt="Dozer, a sleepy teal server waving hello" width="140">
+<img src=".claude-plugin/icon.png" alt="Bob, your helpful minion for environment setup" width="140">
 
 # bello
 
