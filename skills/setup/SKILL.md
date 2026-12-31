@@ -1,14 +1,14 @@
 ---
 name: setup
 description: Use when the user asks to set up, configure or start using bello in a project, or to write or change its .bello.json. Looks at the project, writes the settings that give each worktree its own ports, services and data, and checks them.
-allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" settings)
+allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" settings), Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" tools)
 ---
 
 # Set up bello in a project
 
 Write a `.bello.json` in the project's main checkout. Everything you need about the format is here, so there is no need to read bello's own files.
 
-**Keep it quick: a few minutes at most.** Read files; don't run the project. No installs, builds, tests, containers or scratch copies: the first worktree is the test, and it is easy to remove. Use what you can read, and list what you couldn't confirm in step 5 instead of proving it.
+**Keep it quick: a few minutes at most.** Read files; don't run the project. No builds, tests, containers, scratch copies or installs of the project's dependencies: the first worktree is the test, and it is easy to remove. Use what you can read, and list what you couldn't confirm in step 6 instead of proving it.
 
 ## 1. Look at the project
 
@@ -55,7 +55,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" settings
 
 Most projects need a small change, such as a Compose port that reads a variable. Don't leave the user a list of chores. Show one short diff with every change a worktree needs to work, and say in a line why, and that the main checkout behaves as before: each variable's default is today's value.
 
-- Include only what a worktree needs. Other problems go in step 5.
+- Include only what a worktree needs. Other problems go in step 6.
 - If the app runs in a container as root, say that the files it creates could stop the worktree from being removed.
 - If worktrees would share live services or credentials with the main checkout, say so here, before the user agrees.
 
@@ -63,7 +63,26 @@ Then ask one question, with `AskUserQuestion` if you have it: make these changes
 
 On a yes, make exactly those changes, check a Compose file with `docker compose -f <file> config -q`, and commit only the files you changed. If one of them already had uncommitted work, don't commit it; say so. If no change is needed, ask only whether to commit `.bello.json`.
 
-## 5. Tell the user what's next
+## 5. Offer to install what is missing
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" tools
+```
+
+This only reads. For each tool the project needs, it says whether it is `installed`, and `ready`: signed in for `gh` and `glab`, running for `docker`. If everything is, say nothing about it.
+
+**Missing:** say what each tool is for, then ask once whether to install them, showing the exact commands. Installing changes the user's computer, so never do it without a yes.
+
+- Use the package manager the computer already has, and check first that it offers the tool, for example with `brew info glab` or `apt-cache policy glab`. If it doesn't, give the link to the tool's own install page. Don't pipe a download into a shell, and don't add a package source or a package manager.
+- If the command needs `sudo` and asks for a password, give it to the user to run in their own terminal.
+- Docker is a bigger choice: point to Docker's install page and let the user do it.
+- Afterwards, run `tools` again to check.
+
+**Not ready:** signing in is the user's to do, since it opens a browser or asks for a token. Give the command, `gh auth login` or `glab auth login --hostname <host>`, and never ask for a token in the chat. For Docker, ask them to start it.
+
+A no is fine: bello works without `gh` and `glab`. It then can't open requests, and finds merges with git alone.
+
+## 6. Tell the user what's next
 
 In a few lines: what each worktree will get, what you couldn't confirm, and any problem you noticed that isn't about bello (don't fix it). Then
 

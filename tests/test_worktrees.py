@@ -160,6 +160,24 @@ class Merged(Case):
             self.git("remote", "set-url", "origin", url)
             self.assertEqual(self.bello("settings")["forge"], kind, url)
 
+    def test_tools(self):
+        def found(**env):
+            return {t["name"]: (t["installed"], t.get("ready")) for t in self.bello("tools", env=env)["tools"]}
+
+        look = "lsof" if sys.platform == "darwin" else "ss"
+        self.assertEqual(list(found()), [look])
+        self.git("remote", "set-url", "origin", "git@gitlab.example.com:me/shop.git")
+        env = self.fake("glab", "signed in")
+        self.assertEqual(found(**env)["glab"], (True, True))
+        self.assertIn("--hostname gitlab.example.com", (self.dir / "asked").read_text())
+        (self.dir / "bin" / "glab").write_text("#!/bin/sh\nexit 1\n")
+        self.assertEqual(found(**env)["glab"], (True, False))
+        (self.repo / "compose.yaml").touch()
+        few = self.dir / "few"
+        few.mkdir()
+        (few / "git").symlink_to(shutil.which("git"))
+        self.assertEqual(found(PATH=str(few)), {look: (False, None), "docker": (False, None), "glab": (False, None)})
+
     def test_own_command(self):
         self.configure(merged='test "$BELLO_BRANCH" = login')
         self.branch()
