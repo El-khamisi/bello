@@ -212,12 +212,19 @@ class New(Case):
     def test_commands_wait_for_permission(self):
         self.configure(allow=False, setup="touch ran")
         self.bello("new", "login", fails="not allowed yet")
+        self.assertEqual(self.bello("pending")["allow"]["commands"], [{"name": "setup", "command": "touch ran"}])
+        self.assertIsNone(self.bello("pending", cwd=self.dir)["allow"])
         self.bello("trust", fails="a person has to allow")
         self.bello("trust", "stale", fails="have changed")
         self.bello("trust", self.bello("list")["allow"]["digest"])
         self.assertIsNone(self.bello("list")["allow"])
+        self.assertIsNone(self.bello("pending")["allow"])
         self.configure(allow=False, setup="touch other")
         self.bello("new", "login", fails="not allowed yet")
+
+    def test_variables_are_shown_with_the_commands(self):
+        self.configure(allow=False, setup="npm ci", env={"PATH": "./bin"})
+        self.assertIn({"name": "with", "command": "PATH=./bin"}, self.bello("pending")["allow"]["commands"])
 
     def test_failed_setup_can_run_again(self):
         self.configure(setup="test -e ok")

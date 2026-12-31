@@ -68,5 +68,5 @@ On a yes, make exactly those changes, check a Compose file with `docker compose 
 In a few lines: what each worktree will get, what you couldn't confirm, and any problem you noticed that isn't about bello (don't fix it). Then
 
 1. Anything from step 4 they still have to do or commit. A new worktree starts from the last commit.
-2. If it has `start`, `setup`, `teardown` or `merged`: open `/worktrees`, read the commands and press Allow. Only the user can do this.
+2. If it has `start`, `setup`, `teardown` or `merged`: read the commands bello shows above the prompt and press Allow (they are also in `/worktrees`). Only the user can do this.
 3. Say "start a feature for ..." to try it.

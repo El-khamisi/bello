@@ -27,7 +27,7 @@ worktrees.py new <branch> [base]
 
 An existing branch is checked out instead of created. Setup can take minutes, so run it in the background and check that it ended with `ready:`.
 
-- **"not allowed yet":** the project's commands need the user's permission. Ask them to open `/worktrees`, read the commands and press Allow. Never run `worktrees.py trust` yourself.
+- **"not allowed yet":** the project's commands need the user's permission. Ask them to read the commands and press Allow, above the prompt or in `/worktrees`. Never run `worktrees.py trust` yourself.
 - **"start" or "setup" failed:** fix the cause, then run `worktrees.py setup <branch>`.
 
 ## 3. Move the session into it

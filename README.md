@@ -35,7 +35,7 @@ In the desktop app: click + next to the prompt box, then Plugins, Add marketplac
 Open Claude Code in your project, then:
 
 1. Type `/bello:setup`. Claude writes the project's `.bello.json`, shows any change the project needs, and makes and commits them if you agree.
-2. Type `/worktrees`, read the commands it lists and press **Allow**.
+2. bello shows the commands it will run for this project above the prompt. Read them and press **Allow**. It asks once per project.
 3. Say "start a feature for the login page". Claude works in a new worktree with its own ports and database.
 4. When it's done, say "finish it". Once it's merged, say "clean it up".
 
@@ -96,7 +96,7 @@ There are [examples for Node, React, Django and Phoenix](examples). Without the 
 
 Any setting can be overridden by a variable: `BELLO_BASE`, `BELLO_ENV_FILE`, or JSON for the others, such as `BELLO_PORTS='{"PORT": "5000+n"}'`.
 
-**Commands need your permission.** A project you cloned could put anything in its `.bello.json`, so bello shows you the commands in `/worktrees` and runs none until you press Allow. It asks again if the settings change.
+**Commands need your permission.** A project you cloned could put anything in its `.bello.json`, so bello shows you the commands above the prompt, and in `/worktrees`, and runs none until you press Allow. It asks once per project, and again if the settings change.
 
 ### What Clean up does
 
