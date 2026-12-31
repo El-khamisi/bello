@@ -1,0 +1,6 @@
+{
+  "name": "bello",
+  "owner": { "name": "El-khamisi" },
+  "description": "bello: see and stop what your Claude Code sessions left running",
+  "plugins": [{ "name": "bello", "source": "./" }]
+}

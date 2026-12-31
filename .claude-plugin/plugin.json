@@ -1,0 +1,10 @@
+{
+  "name": "bello",
+  "version": "0.1.0",
+  "description": "See the dev servers and containers each Claude Code session left running, and stop them with one click",
+  "author": { "name": "El-khamisi", "url": "https://github.com/El-khamisi" },
+  "repository": "https://github.com/El-khamisi/bello",
+  "license": "MIT",
+  "keywords": ["services", "ports", "docker", "sessions", "worktrees"],
+  "types": "./types/index.d.ts"
+}

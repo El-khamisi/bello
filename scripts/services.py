@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Find and stop the dev services each Claude session has running (Linux).
+
+  services.py list              JSON: groups of services, one per session or folder
+  services.py stop <group key>  stop that group's servers and containers
+
+A server is a process of yours listening on a TCP port below the ephemeral range.
+It belongs to the session whose id is in its environment, else to the session that
+owns its folder (WORKTREE_SESSION in .env), else to the folder. Containers have no
+session id, so they go by their compose folder. Containers are stopped, not removed.
+"""
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+SKIP = {"claude", "claude-desktop", "epmd", "docker-proxy", "sshd", "code"}
+NAMES = {"beam.smp": "Phoenix"}
+
+
+def run(*argv):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def app_sessions():
+    """Claude Code session id -> (key, title), from the desktop app's session files."""
+    found = {}
+    for path in glob.glob(f"{HOME}/.config/Claude/claude-code-sessions/**/*.json", recursive=True):
+        try:
+            s = json.loads(read(path))
+            ids = [s.get("cliSessionId"), *(s.get("priorCliSessionIds") or [])]
+            for cli in ids:
+                if isinstance(cli, str):
+                    found[cli] = (s["sessionId"], s.get("title") or "Untitled session")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return found
+
+
+def session_group(cli, sessions):
+    key, title = sessions.get(cli, (cli, f"Session {cli[:8]}"))
+    return f"session:{key}", title
+
+
+def folder_group(folder, sessions):
+    owner = re.search(r"^export WORKTREE_SESSION=(\S+)$", read(f"{folder}/.env"), re.M)
+    if owner:
+        return session_group(owner.group(1), sessions)
+    return f"folder:{folder}", os.path.basename(folder)
+
+
+def repo_root(path):
+    while path.startswith(HOME + "/"):
+        if os.path.exists(f"{path}/.git"):
+            return path
+        path = os.path.dirname(path)
+    return None
+
+
+def servers():
+    low = int((read("/proc/sys/net/ipv4/ip_local_port_range").split() or ["32768"])[0])
+    ports = {}
+    for line in run("ss", "-Hltnp").splitlines():
+        port = int(line.split()[3].rsplit(":", 1)[1])
+        for name, pid in re.findall(r'\("([^"]+)",pid=(\d+)', line):
+            if port < low and name not in SKIP:
+                ports.setdefault((int(pid), name), set()).add(port)
+    for (pid, name), used in ports.items():
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            continue
+        env = re.search(r"(?:^|\0)CLAUDE_CODE_SESSION_ID=([^\0]+)", read(f"/proc/{pid}/environ"))
+        yield pid, NAMES.get(name, name), sorted(used), cwd, env and env.group(1)
+
+
+def containers():
+    fmt = '{{.ID}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
+    for line in run("docker", "ps", "--format", fmt).splitlines():
+        cid, service, folder = line.split("\t")
+        if folder:
+            yield cid, service, folder
+
+
+def scan():
+    sessions, groups = app_sessions(), {}
+
+    def add(group, folder, service):
+        key, title = group
+        g = groups.setdefault(key, {"key": key, "title": title, "folders": [], "services": []})
+        name = os.path.basename(folder)
+        if name not in g["folders"]:
+            g["folders"].append(name)
+        g["services"].append(service)
+
+    for pid, name, ports, cwd, cli in servers():
+        root = repo_root(cwd)
+        if not cli and not root:
+            continue
+        group = session_group(cli, sessions) if cli else folder_group(root, sessions)
+        add(group, root or cwd, {"kind": "server", "id": str(pid), "name": name, "ports": ports})
+    for cid, service, folder in containers():
+        add(folder_group(folder, sessions), folder,
+            {"kind": "container", "id": cid, "name": service, "ports": []})
+
+    cli = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    current = session_group(cli, sessions)[0] if cli else None
+    return {"current": current, "groups": sorted(groups.values(), key=lambda g: g["key"] != current)}
+
+
+def stop(key):
+    # Scan again instead of trusting ids from an old drawing: a pid can be reused.
+    group = next((g for g in scan()["groups"] if g["key"] == key), None)
+    if not group:
+        return {"stopped": 0, "failed": []}
+    for s in group["services"]:
+        if s["kind"] == "server":
+            try:
+                os.kill(int(s["id"]), signal.SIGTERM)
+            except OSError:
+                pass
+    ids = [s["id"] for s in group["services"] if s["kind"] == "container"]
+    if ids:
+        subprocess.run(["docker", "stop", *ids], capture_output=True, timeout=90)
+    wanted = {s["id"] for s in group["services"]}
+    for _ in range(20):
+        left = [s for g in scan()["groups"] for s in g["services"] if s["id"] in wanted]
+        if not left:
+            break
+        time.sleep(0.5)
+    return {"stopped": len(wanted) - len(left), "failed": [s["name"] for s in left]}
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["list"]:
+        print(json.dumps(scan()))
+    elif len(sys.argv) == 3 and sys.argv[1] == "stop":
+        print(json.dumps(stop(sys.argv[2])))
+    else:
+        sys.exit(__doc__)
