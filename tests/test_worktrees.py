@@ -4,15 +4,20 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).parent.parent
 SCRIPT = ROOT / "scripts" / "worktrees.py"
 sys.path.insert(0, str(ROOT / "scripts"))
+import services  # noqa: E402
 import settings  # noqa: E402
+import worktrees  # noqa: E402
 
 
 class Case(unittest.TestCase):
@@ -315,17 +320,79 @@ class Remove(Case):
         self.assertIn("data kept", self.bello("rm", "old")["notes"][0])
         self.assertFalse((self.dir / "torn").exists())
 
-    @unittest.skipUnless(shutil.which("ss"), "needs ss")
+    def start(self, argv, cwd, **env):
+        ran = subprocess.Popen(argv, cwd=cwd, env={**self.env, **env}, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(ran.wait)
+        self.addCleanup(ran.kill)
+        return ran
+
+    def serve(self, path, port, **env):
+        ran = self.start([sys.executable, "-m", "http.server", "--bind", "127.0.0.1", str(port)], path, **env)
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    return ran
+            time.sleep(0.1)
+        self.fail("the server did not start")
+
     def test_a_server_in_it_is_stopped(self):
         path = self.merged_tree()
-        server = subprocess.Popen([sys.executable, "-m", "http.server", "24999"], cwd=path,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(server.kill)
-        for _ in range(50):
-            if self.state("login")["running"]:
-                break
+        server = self.serve(path, 24999)
+        self.assertEqual(self.state("login")["running"], 1)
         self.bello("rm", "login")
         self.assertIsNotNone(server.wait(5))
+
+    def test_an_open_claude_session_stops_it(self):
+        path = self.merged_tree()
+        (self.dir / "bin").mkdir()
+        (self.dir / "bin" / "claude").symlink_to("/bin/sleep")
+        self.start([str(self.dir / "bin" / "claude"), "60"], path)
+        time.sleep(0.5)
+        self.bello("rm", "login", fails="a Claude session is open")
+        self.assertTrue(path.exists())
+
+    def test_it_refuses_when_it_cannot_look(self):
+        path = self.merged_tree()
+        only_git = self.dir / "few"
+        only_git.mkdir()
+        for tool in ("git", "sh"):
+            (only_git / tool).symlink_to(shutil.which(tool))
+        self.bello("rm", "login", env={"PATH": str(only_git)}, fails="can't run")
+        self.assertTrue(path.exists())
+
+    def test_a_server_is_matched_to_its_session(self):
+        path = self.merged_tree()
+        self.serve(path, 24998, CLAUDE_CODE_SESSION_ID="abc-123")
+        ran = subprocess.run([sys.executable, ROOT / "scripts" / "services.py", "list"], env=self.env,
+                             capture_output=True, text=True, check=True)
+        groups = {g["key"]: g for g in json.loads(ran.stdout)["groups"]}
+        self.assertEqual(groups["session:abc-123"]["services"][0]["ports"], [24998])
+
+    def test_a_port_in_use_on_localhost_only_is_not_free(self):
+        self.serve(self.repo, 24997)
+        self.assertFalse(worktrees.is_free(24997))
+
+
+class Mac(unittest.TestCase):
+    """What lsof and ps print on macOS, read on any system."""
+
+    def test_reading(self):
+        printed = {
+            "-iTCP": "p501\ncnode\nf22\nn*:3001\nf23\nn[::1]:3001\np502\ncbeam.smp\nf9\nn127.0.0.1:4001\n",
+            "cwd": "p501\nfcwd\nn/Users/me/my shop\np502\nfcwd\nn/Users/me/plantor\n",
+            "-Eww": "node server.js HOME=/Users/me CLAUDE_CODE_SESSION_ID=abc-123 TERM=xterm\n",
+            "pid=,args=": "  10 claude --resume\n  11 /Users/me/.local/share/claude/versions/2.1.0 -p\n"
+                          "  12 vim notes-about-claude\n  13 /bin/zsh -c x /Users/me/.claude/y\n"
+                          "  14 /Users/me/Library/Application Support/Claude/claude-code/2.1.0/claude.app/Contents/MacOS/claude\n",
+        }
+        look = lambda *argv: next(text for key, text in printed.items() if key in argv)  # noqa: E731
+        with mock.patch.multiple(services, MAC=True, look=look):
+            self.assertEqual(list(services.listeners()),
+                             [(501, "node", 3001), (501, "node", 3001), (502, "beam.smp", 4001)])
+            self.assertEqual(services.folders([501, 502]), {501: "/Users/me/my shop", 502: "/Users/me/plantor"})
+            self.assertEqual(services.session_of(501), "abc-123")
+            self.assertEqual(services.claudes(), [10, 11, 14])
 
 
 class Examples(unittest.TestCase):

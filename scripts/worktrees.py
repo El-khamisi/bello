@@ -244,14 +244,7 @@ def running(path):
 
 
 def claude_inside(path):
-    for pid in filter(str.isdigit, os.listdir("/proc") if os.path.isdir("/proc") else []):
-        try:
-            if services.read(f"/proc/{pid}/comm").strip() == "claude" and \
-                    under(os.readlink(f"/proc/{pid}/cwd"), path):
-                return True
-        except OSError:
-            continue
-    return False
+    return any(under(cwd, path) for cwd in services.folders(services.claudes()).values())
 
 
 def dirty(path):
@@ -286,8 +279,18 @@ def used_ports(project):
 
 
 def is_free(port):
+    # Ask first: a bind alone can succeed beside a server on one address only.
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        try:
+            with socket.socket(family) as s:
+                s.settimeout(0.5)
+                if s.connect_ex((host, port)) == 0:
+                    return False
+        except OSError:
+            continue
     with socket.socket() as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if not services.MAC:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("0.0.0.0", port))
             return True
@@ -489,7 +492,10 @@ def listing(cwd, online):
 
     def row(tree):
         made = record(tree["path"]) or {}
-        servers, boxes = running(tree["path"])
+        try:
+            servers, boxes = running(tree["path"])
+        except services.Unseen:
+            servers, boxes = [], []
         try:
             changes = dirty(tree["path"])
         except Problem:
@@ -644,5 +650,5 @@ if __name__ == "__main__":
         result = main(sys.argv[1:])
         if result is not None:
             print(json.dumps(result))
-    except Problem as e:
+    except (Problem, services.Unseen) as e:
         sys.exit(f"error: {e}")
