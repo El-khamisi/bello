@@ -50,7 +50,7 @@ To only see and stop what's running, skip all of that and type `/services`.
 
 ## Requirements
 
-Linux or macOS. It finds what is running with `/proc` and `ss` on Linux, and with `lsof` and `ps` on macOS. It also needs Python 3.9 or later (on macOS, `xcode-select --install` includes it), and Docker if you want containers listed. To ask GitHub or GitLab whether a branch was merged, it uses `gh` or `glab`, signed in.
+Linux or macOS. It finds what is running with `/proc` and `ss` on Linux, and with `lsof` and `ps` on macOS. It also needs Python 3.9 or later (on macOS, `xcode-select --install` includes it), and Docker if you want containers listed. To ask GitHub or GitLab whether a branch was merged, it uses `gh` or `glab`, signed in. `/bello:setup` checks which of these your project needs, and offers to install a missing one.
 
 ## How it decides whose service it is
 

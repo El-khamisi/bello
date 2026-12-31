@@ -42,7 +42,7 @@ Always give "not now" as a choice. If the user has already asked for exactly thi
 
 Before offering github or gitlab, find out, only by reading:
 
-- **Is the tool ready?** `gh auth status`, or `glab auth status --hostname <host of the remote>`. If it is missing or signed out, say so and how to fix it (`gh auth login`, `glab auth login`), and offer to push only.
+- **Is the tool ready?** Run `worktrees.py tools`. If `gh` or `glab` isn't installed, offer to install it with the package manager the computer already has, showing the command, and wait for a yes. If it needs a password, or the tool isn't `ready`, give the user the command to run (`gh auth login`, or `glab auth login --hostname <host>`). Until then, offer to push only.
 - **Is there an open request already?** `gh pr list --head <branch>`, or `glab mr list --source-branch <branch>`. If so, offer to push to it and give its link.
 - **Does pushing do more than push?** If the project's CI deploys branches, say so in the question.
 

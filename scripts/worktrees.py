@@ -7,6 +7,7 @@
   worktrees.py rm <branch or path> [--unmerged] [--tip <commit>]
                                       stop its services, run "teardown", remove it
   worktrees.py pending                JSON: the project, and commands that wait for permission
+  worktrees.py tools                  JSON: the programs it needs, and if they are ready
   worktrees.py settings               JSON: the project's settings, defaults included
   worktrees.py trust [digest]         allow the commands in the project's settings
 
@@ -16,6 +17,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -185,15 +187,44 @@ def merged_in_git(project, tree):
     return "unknown"
 
 
+def remote_host(project):
+    url = out(project.main, "remote", "get-url", project.remote) if project.remote else ""
+    host = re.sub(r"^\w+://", "", url or "")
+    host = re.sub(r"^[^/@]*@", "", host)
+    return re.split(r"[/:]", host)[0].lower()
+
+
 def forge(project):
     kind = project.settings["forge"]
     if kind != "auto":
         return kind
-    url = out(project.main, "remote", "get-url", project.remote) if project.remote else ""
-    host = re.sub(r"^\w+://", "", url or "")
-    host = re.sub(r"^[^/@]*@", "", host)
-    host = re.split(r"[/:]", host)[0].lower()
-    return next((k for k in ("github", "gitlab") if k in host), "none")
+    return next((k for k in ("github", "gitlab") if k in remote_host(project)), "none")
+
+
+def tools(project):
+    """The programs this project needs from bello's side, and whether they are ready."""
+    found = []
+
+    def need(name, why):
+        found.append({"name": name, "why": why, "installed": bool(shutil.which(name))})
+        return found[-1]
+
+    need("lsof" if services.MAC else "ss", "to see which servers are running")
+    text = " ".join(project.settings[name] for name in ("start", "setup", "check", "teardown"))
+    if "docker" in text or any(os.path.exists(os.path.join(project.main, f)) for f in COMPOSE_FILES):
+        docker = need("docker", "to run the project's services")
+        if docker["installed"]:
+            docker["ready"] = run(["docker", "compose", "version"], project.main).returncode == 0 and \
+                run(["docker", "info"], project.main).returncode == 0
+    kind = forge(project)
+    if kind != "none":
+        name, title = ("gh", "GitHub") if kind == "github" else ("glab", "GitLab")
+        tool = need(name, f"to open requests on {title} and see which are merged")
+        if tool["installed"]:
+            host = remote_host(project)
+            tool["ready"] = run([name, "auth", "status", *(["--hostname", host] if host else [])],
+                                project.main).returncode == 0
+    return found
 
 
 def merged_on_forge(project, tree):
@@ -627,6 +658,8 @@ def main(args):
         return listing(cwd, online)
     if command == "pending" and not rest:
         return pending(cwd)
+    if command == "tools" and not rest:
+        return {"tools": tools(Project(cwd))}
     if command == "settings" and not rest:
         project = Project(cwd)
         if project.problem:
