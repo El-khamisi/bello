@@ -10,9 +10,16 @@ A strip above the prompt shows the current session's services:
 ● Phoenix :4004 · 3 containers · 1 other session running    [Show all] [Stop all]
 ```
 
-**Show all**, or `/services`, opens a panel that lists every session with something running, each with its own Stop button.
+## Features
 
-`/worktrees` lists the project's worktrees: which are merged, which have uncommitted work, and a **Clean up** button for the ones you're done with.
+- **See what's running, and stop it.** `/services` lists every session with something running, each with [its own Stop button](#what-stop-does).
+- **One feature, one worktree.** Ask for a feature, and Claude offers [a worktree](#worktrees) with its own ports, services, database and dependencies.
+- **Setup in one command.** `/bello:setup` writes your `.bello.json`, shows any other change as one diff, and commits on your yes.
+- **Clean up without losing work.** `/worktrees` shows what's merged, uncommitted or running. [Clean up](#what-clean-up-does) refuses if there is uncommitted work.
+- **From done to pull request.** Say "finish it" for a review, tidy commits and an offer to open a pull or merge request, or merge locally. Nothing is pushed without your yes.
+- **Knows what's merged.** Merge commits, squashes and rebases, from git first, then `gh` or `glab`.
+- **You allow the commands.** bello runs none of a project's `start`, `setup`, `teardown` or `merged` commands until you press **Allow**.
+- **Any stack.** Describe yours in [`.bello.json`](#worktrees), override it with `BELLO_*`, or start from [an example](examples).
 
 ## Install
 
