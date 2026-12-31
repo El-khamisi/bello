@@ -61,3 +61,30 @@ test('the panel stops another session', async ($, on) => {
   expect(calls.filter(c => c[0] === 'stop')).toEqual([['stop', 'session:old']])
   await ui.unmount()
 })
+
+test('a command name another plugin owns does not stop the rest', async ($, on) => {
+  const registered: string[] = []
+  const toasts: string[] = []
+  const clock = mock.clock(on)
+  on('command.register', (_: any, e: any) => {
+    if (e.name === 'services') throw new Error('"/services" refused: another plugin registered it already')
+    registered.push(e.name)
+    return { value: { command: e.name } }
+  })
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+  on('ui.toast', (_: any, e: any) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/mod' } }))
+  on('process.run', () => ({
+    value: { exitCode: 0, stdout: JSON.stringify({ current: 'session:me', groups: [mine] }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(registered).toEqual(['worktrees'])
+  expect(toasts.join()).toContain('/services')
+  await clock.advance(10_000)
+  const ui = await $.ui.mount(BAND)
+  expect(await ui.find({ type: 'Text', text: /Phoenix/ })).toBeDefined()
+  await ui.unmount()
+})
