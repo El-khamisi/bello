@@ -34,7 +34,7 @@ In the desktop app: click + next to the prompt box, then Plugins, Add marketplac
 
 Open Claude Code in your project, then:
 
-1. Type `/bello:setup`. Claude looks at the project and writes its `.bello.json`. Commit it.
+1. Type `/bello:setup`. Claude writes the project's `.bello.json`, shows any change the project needs, and makes and commits them if you agree.
 2. Type `/worktrees`, read the commands it lists and press **Allow**.
 3. Say "start a feature for the login page". Claude works in a new worktree with its own ports and database.
 4. When it's done, say "finish it". Once it's merged, say "clean it up".
