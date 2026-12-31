@@ -346,8 +346,9 @@ class Remove(Case):
     def test_an_open_claude_session_stops_it(self):
         path = self.merged_tree()
         (self.dir / "bin").mkdir()
-        (self.dir / "bin" / "claude").symlink_to("/bin/sleep")
-        self.start([str(self.dir / "bin" / "claude"), "60"], path)
+        # Not a link to sleep: some systems build it to depend on its own name.
+        (self.dir / "bin" / "claude").symlink_to("/bin/bash")
+        self.start([str(self.dir / "bin" / "claude"), "-c", "sleep 20; :"], path)
         time.sleep(0.5)
         self.bello("rm", "login", fails="a Claude session is open")
         self.assertTrue(path.exists())
@@ -372,6 +373,18 @@ class Remove(Case):
     def test_a_port_in_use_on_localhost_only_is_not_free(self):
         self.serve(self.repo, 24997)
         self.assertFalse(worktrees.is_free(24997))
+
+
+class Speed(Case):
+    def test_the_parts_that_run_often(self):
+        """Prints how long they take; the strip runs the first two every 10 seconds."""
+        self.configure(check="x")
+        self.branch()
+        for name, argv in (("services", [ROOT / "scripts" / "services.py", "list"]),
+                           ("pending", [SCRIPT, "pending"]), ("list", [SCRIPT, "list"])):
+            start = time.monotonic()
+            subprocess.run([sys.executable, *argv], cwd=self.repo, env=self.env, check=True, capture_output=True)
+            print(f"{name}: {time.monotonic() - start:.2f}s", file=sys.stderr)
 
 
 class Mac(unittest.TestCase):
