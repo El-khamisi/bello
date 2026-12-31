@@ -1,6 +1,6 @@
 ---
 name: finish-feature
-description: Use when a feature or fix branch is approved, done or ready to merge, when the user says it was merged, or when they ask to close, wrap up, finish or clean it up. Reviews the branch, tidies its commits, opens or merges the request only when told to, then removes the worktree.
+description: Use when a feature or fix branch is approved, done or ready to merge, when the user says it was merged, or when they ask to close, wrap up, finish or clean it up. Reviews the branch, tidies its commits, offers to open a pull or merge request on GitHub or GitLab, then removes the worktree.
 ---
 
 # Finish a feature branch
@@ -28,13 +28,33 @@ Give the `bello:feature-reviewer` agent the branch, the base, the worktree path 
 
 Give the `bello:branch-finalizer` agent the same details, and say whether the user agreed to rewrite pushed commits. Tell the user the new log and the backup branch's name. If it stopped, say why.
 
-## 4. Merge or open a request, only when the user says to
+## 4. Offer the next step, and wait for a yes
 
-- **github:** `git push -u <remote> <branch>`, then `gh pr create`.
-- **gitlab:** `git push -u <remote> <branch>`, then `glab mr create`.
+Say in a line or two that the branch is ready: its commits and the result of the check. If the check failed or a blocker is open, say that instead and don't make the offer.
+
+Then ask one question, with `AskUserQuestion` if you have it. It depends on `forge`:
+
+- **github:** "Push it and open a pull request on GitHub?"
+- **gitlab:** "Push it and open a merge request on GitLab?"
+- **none:** "Merge it into `<base>` here?"
+
+Always give "not now" as a choice. If the user has already asked for exactly this step, don't ask again. If they said not to push or merge, don't offer it.
+
+Before offering github or gitlab, find out, only by reading:
+
+- **Is the tool ready?** `gh auth status`, or `glab auth status --hostname <host of the remote>`. If it is missing or signed out, say so and how to fix it (`gh auth login`, `glab auth login`), and offer to push only.
+- **Is there an open request already?** `gh pr list --head <branch>`, or `glab mr list --source-branch <branch>`. If so, offer to push to it and give its link.
+- **Does pushing do more than push?** If the project's CI deploys branches, say so in the question.
+
+On a yes:
+
+- **github:** `git push -u <remote> <branch>`, then `gh pr create --base <base>` with a title and a body.
+- **gitlab:** `git push -u <remote> <branch>`, then `glab mr create --target-branch <base>` with a title and a description.
 - **none:** in the main checkout, `git merge --no-ff <branch>`, then run the check.
 
-After a rewrite, push with `--force-with-lease`, never `--force`.
+Follow the project's request template if it has one. After a rewrite, push with `--force-with-lease`, never `--force`. A yes to opening a request is not a yes to merging it.
+
+Give the user the link, and tell them to say "it's merged, clean it up" once it is.
 
 ## 5. Clean up, only when the user says to
 
