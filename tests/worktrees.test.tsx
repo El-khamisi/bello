@@ -32,7 +32,7 @@ const start = async ($: any, on: any, worktrees: any[], extra: any = {}) => {
     if (args[0] === 'rm' && extra.fails) {
       return { value: { exitCode: 1, stdout: '', stderr: `error: ${extra.fails}\n` } }
     }
-    const list = { repo: 'shop', base: 'main', behind: 0, problem: '', allow: null, worktrees, ...extra.list }
+    const list = { repo: 'shop', base: 'main', behind: 0, problem: '', allow: null, isSetUp: true, worktrees, ...extra.list }
     const out = args[0] === 'list' ? list : args[0] === 'rm' ? { removed: args[1], notes: [] } : { trusted: true }
     return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } }
   })
@@ -92,5 +92,12 @@ test('Allow accepts exactly the commands that were shown', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /setup: npm ci/ })).toBeDefined()
   await ui.press({ key: 'allow' })
   expect(calls.filter(c => c[0] === 'trust')).toEqual([['trust', 'd1']])
+  await ui.unmount()
+})
+
+test('an empty project says how to begin', async ($, on) => {
+  const { ui } = await start($, on, [], { list: { isSetUp: false } })
+  expect(await ui.find({ type: 'Text', text: /\/bello:setup/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /start a feature/ })).toBeDefined()
   await ui.unmount()
 })

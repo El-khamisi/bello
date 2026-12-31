@@ -29,6 +29,7 @@ export type Worktrees = {
   behind: number
   problem: string
   allow: { digest: string; commands: { name: string; command: string }[] } | null
+  isSetUp: boolean
   worktrees: Worktree[]
 }
 

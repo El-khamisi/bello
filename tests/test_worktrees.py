@@ -235,6 +235,11 @@ class New(Case):
                 self.assertTrue(self.bello("list")["problem"])
                 self.bello("new", "login", fails="error")
 
+    def test_says_whether_it_is_set_up(self):
+        self.assertFalse(self.bello("list")["isSetUp"])
+        self.configure(check="npm test")
+        self.assertTrue(self.bello("list")["isSetUp"])
+
     def test_variables_override_the_file(self):
         self.configure(base="main", check="a")
         found = self.bello("settings", env={"BELLO_CHECK": "b", "BELLO_PORTS": '{"PORT": "5000+n"}'})

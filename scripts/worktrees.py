@@ -453,7 +453,8 @@ def listing(cwd, online):
     try:
         project = Project(cwd)
     except Problem:
-        return {"repo": None, "base": "", "behind": 0, "problem": "", "allow": None, "worktrees": []}
+        return {"repo": None, "base": "", "behind": 0, "problem": "", "allow": None,
+                "isSetUp": False, "worktrees": []}
     note = project.fetch() if online else ""
 
     def row(tree):
@@ -483,7 +484,8 @@ def listing(cwd, online):
         allow = {"digest": settings.digest(project.settings),
                  "commands": settings.commands(project.settings)}
     return {"repo": project.name, "base": project.base, "behind": behind,
-            "problem": project.problem or note, "allow": allow, "worktrees": rows}
+            "problem": project.problem or note, "allow": allow,
+            "isSetUp": project.settings != settings.DEFAULTS or bool(project.problem), "worktrees": rows}
 
 
 def stop_all(path):

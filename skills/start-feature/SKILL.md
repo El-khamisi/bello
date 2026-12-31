@@ -15,7 +15,7 @@ worktrees.py settings
 ```
 
 - **Already in a worktree for this work:** use it. Don't create another.
-- **No `.bello.json` in the main checkout:** `new` still makes a plain worktree. If the project has a server or a database, offer to write the file first. The examples are in `${CLAUDE_PLUGIN_ROOT}/examples`; read its README.md for what the project itself needs.
+- **No `.bello.json` in the main checkout:** `new` still makes a plain worktree. If the project has a server or a database, offer to run the `bello:setup` skill first.
 
 ## 2. Create it
 
