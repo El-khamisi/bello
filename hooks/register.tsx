@@ -47,14 +47,28 @@ const refresh = async ($: EngineInterface) => {
   }
 }
 
+// The project bello is set up in; undefined until the first look.
+let project: { main: string; base: string } | null | undefined
+
 const checkWaiting = async ($: EngineInterface) => {
   try {
-    const next: Allow | null = (await tree($, ['pending'])).allow ?? null
+    const found = await tree($, ['pending'])
+    project = found.project ?? null
+    const next: Allow | null = found.allow ?? null
     if ((await read($, waiting))?.digest !== next?.digest) await update($, waiting, () => next)
   } catch {
     // /worktrees reports what is wrong with a project; the strip only asks.
   }
 }
+
+const guidance = (main: string, base: string) => `# bello worktrees
+
+This project is set up for bello: each feature gets its own git worktree, with its own ports, services and dependencies. The main checkout is ${JSON.stringify(main)} and its base branch is ${base}.
+
+- When the user asks for a feature or a fix and the session is in the main checkout on ${base}, ask one question before the first edit, with AskUserQuestion if you have it: work in a new worktree (recommended), or here. For a worktree, use the bello:start-feature skill.
+- Ask once for each piece of work. Don't ask if the user already said where to work, if the session is already in a worktree, or for a question, a small edit to docs or settings, or bello's own setup.
+- Never copy the project to a scratch folder to install its dependencies, build it or test it. A worktree is the place for that. If the user chose to work in the main checkout and its dependencies are out of date, ask before updating them there.
+- Subagents: work where you were told to, and don't ask.`
 
 const poll = async ($: EngineInterface) => {
   await refresh($)
@@ -194,6 +208,15 @@ export const register: Register = on => {
     void poll($)
 
     return next(e)
+  })
+
+  on('prompt.compose', async ($, e, next) => {
+    if (project === undefined) await checkWaiting($)
+    const composed = await next(e)
+    if (!project) return composed
+    const text = guidance(project.main, project.base)
+
+    return { sections: [...composed.sections, { id: 'bello-worktrees', text, scope: 'session' }] }
   })
 
   on('command.run', { command: 'services' }, async $ => {

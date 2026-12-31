@@ -6,7 +6,7 @@
   worktrees.py list [--online]        JSON: the worktrees and whether each is merged
   worktrees.py rm <branch or path> [--unmerged] [--tip <commit>]
                                       stop its services, run "teardown", remove it
-  worktrees.py pending                JSON: commands that wait for permission
+  worktrees.py pending                JSON: the project, and commands that wait for permission
   worktrees.py settings               JSON: the project's settings, defaults included
   worktrees.py trust [digest]         allow the commands in the project's settings
 
@@ -462,11 +462,21 @@ def waiting(project):
     return {"repo": project.name, "digest": settings.digest(project.settings), "commands": shown}
 
 
+def is_set_up(project):
+    return project.settings != settings.DEFAULTS or bool(project.problem)
+
+
 def pending(cwd):
     try:
-        return {"allow": waiting(Project(cwd))}
+        project = Project(cwd)
     except Problem:
-        return {"allow": None}
+        return {"allow": None, "project": None}
+    # The base can come from the project's file and ends up in Claude's prompt,
+    # so only a plain branch name goes through.
+    plain = re.fullmatch(r"[\w./-]{1,100}", project.base)
+    ready = is_set_up(project) and not project.problem and plain
+    return {"allow": waiting(project),
+            "project": {"main": project.main, "base": project.base} if ready else None}
 
 
 def listing(cwd, online):
@@ -501,7 +511,7 @@ def listing(cwd, online):
         behind = int(out(project.main, "rev-list", "--count", f"{refs[0]}..{refs[1]}") or 0)
     return {"repo": project.name, "base": project.base, "behind": behind,
             "problem": project.problem or note, "allow": waiting(project),
-            "isSetUp": project.settings != settings.DEFAULTS or bool(project.problem), "worktrees": rows}
+            "isSetUp": is_set_up(project), "worktrees": rows}
 
 
 def stop_all(path):

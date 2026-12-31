@@ -36,7 +36,7 @@ Open Claude Code in your project, then:
 
 1. Type `/bello:setup`. Claude writes the project's `.bello.json`, shows any change the project needs, and makes and commits them if you agree.
 2. bello shows the commands it will run for this project above the prompt. Read them and press **Allow**. It asks once per project.
-3. Say "start a feature for the login page". Claude works in a new worktree with its own ports and database.
+3. Ask for a feature or a fix. Claude offers a new worktree with its own ports, database and dependencies before it edits anything. To skip the question, say "start a feature for the login page".
 4. When it's done, say "finish it". Claude reviews the branch and offers to open a pull or merge request. Once it's merged, say "clean it up".
 
 To only see and stop what's running, skip all of that and type `/services`.

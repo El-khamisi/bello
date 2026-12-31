@@ -162,3 +162,27 @@ test('the question waits until Claude has finished', async ($, on) => {
   expect(await ui.find({ key: 'allow' })).toBeUndefined()
   await ui.unmount()
 })
+
+for (const [name, project, told] of [
+  ['a project that is set up', { main: '/code/shop', base: 'trunk' }, true],
+  ['any other project', null, false],
+] as const) {
+  test(`Claude is ${told ? 'told' : 'not told'} about worktrees in ${name}`, async ($, on) => {
+    mock.clock(on)
+    on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/mod' } }))
+    on('process.run', () => ({
+      value: {
+        exitCode: 0, stdout: JSON.stringify({ allow: null, project }), stderr: '',
+        isStdoutTruncated: false, isStderrTruncated: false,
+      },
+    }))
+    on('prompt.compose', () => ({ sections: [{ id: 'core', text: 'core', scope: 'shared' }] }))
+    const { sections } = await $.prompt.compose({
+      model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [],
+    })
+    const ours = sections.find(one => one.id === 'bello-worktrees')
+    expect(sections[0]?.id).toBe('core')
+    expect(ours !== undefined).toBe(told)
+    if (told) expect(ours?.text).toContain('"/code/shop" and its base branch is trunk')
+  })
+}
