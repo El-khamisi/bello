@@ -30,6 +30,17 @@ claude plugin install bello --marketplace El-khamisi/bello
 
 In the desktop app: click + next to the prompt box, then Plugins, Add marketplace with `El-khamisi/bello`, then Add plugin.
 
+## Getting started
+
+Open Claude Code in your project, then:
+
+1. Type `/bello:setup`. Claude looks at the project and writes its `.bello.json`. Commit it.
+2. Type `/worktrees`, read the commands it lists and press **Allow**.
+3. Say "start a feature for the login page". Claude works in a new worktree with its own ports and database.
+4. When it's done, say "finish it". Once it's merged, say "clean it up".
+
+To only see and stop what's running, skip all of that and type `/services`.
+
 ## Requirements
 
 Linux only for now: it reads `/proc` and uses `ss`. It also needs Python 3, and Docker if you want containers listed. To ask GitHub or GitLab whether a branch was merged, it uses `gh` or `glab`, signed in.
