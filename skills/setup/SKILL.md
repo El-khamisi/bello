@@ -8,7 +8,7 @@ allowed-tools: Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" setting
 
 Write a `.bello.json` in the project's main checkout. Everything you need about the format is here, so there is no need to read bello's own files.
 
-**Keep it quick: a few minutes at most.** Read files; don't run the project. No installs, builds, tests, containers or scratch copies: the first worktree is the test, and it is easy to remove. Use what you can read, and list what you couldn't confirm in step 4 instead of proving it.
+**Keep it quick: a few minutes at most.** Read files; don't run the project. No installs, builds, tests, containers or scratch copies: the first worktree is the test, and it is easy to remove. Use what you can read, and list what you couldn't confirm in step 5 instead of proving it.
 
 ## 1. Look at the project
 
@@ -45,18 +45,28 @@ Leave out what the project doesn't need. A project with Postgres in Docker Compo
 - Compose takes its ports from the variables (`"${DB_PORT:-5432}:5432"`) and sets no `container_name`. A fixed `name:` is fine for the commands above, because bello sets `COMPOSE_PROJECT_NAME`. For a file elsewhere, such as in `.devcontainer`, use `docker compose -f <file>` in both `start` and `teardown`.
 - The env file isn't tracked by git. If the one bello needs is, say so and ask; don't untrack it yourself.
 
-If the project needs a change for this, propose it and make it only if the user agrees.
-
-Then run this, which only reads, and fix any error:
+Run this, which only reads, and fix any error:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/worktrees.py" settings
 ```
 
-## 4. Tell the user what's next
+## 4. Propose everything once
+
+Most projects need a small change, such as a Compose port that reads a variable. Don't leave the user a list of chores. Show one short diff with every change a worktree needs to work, and say in a line why, and that the main checkout behaves as before: each variable's default is today's value.
+
+- Include only what a worktree needs. Other problems go in step 5.
+- If the app runs in a container as root, say that the files it creates could stop the worktree from being removed.
+- If worktrees would share live services or credentials with the main checkout, say so here, before the user agrees.
+
+Then ask one question, with `AskUserQuestion` if you have it: make these changes and commit them with `.bello.json` (recommended), make them without committing, or change nothing.
+
+On a yes, make exactly those changes, check a Compose file with `docker compose -f <file> config -q`, and commit only the files you changed. If one of them already had uncommitted work, don't commit it; say so. If no change is needed, ask only whether to commit `.bello.json`.
+
+## 5. Tell the user what's next
 
 In a few lines: what each worktree will get, what you couldn't confirm, and any problem you noticed that isn't about bello (don't fix it). Then
 
-1. Commit `.bello.json`.
+1. Anything from step 4 they still have to do or commit. A new worktree starts from the last commit.
 2. If it has `start`, `setup`, `teardown` or `merged`: open `/worktrees`, read the commands and press Allow. Only the user can do this.
 3. Say "start a feature for ..." to try it.
