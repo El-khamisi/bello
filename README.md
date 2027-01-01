@@ -6,9 +6,11 @@ Your Claude Code sessions start dev servers and containers, then forget about th
 
 A strip above the prompt shows the current session's services:
 
-```
-● Phoenix :4004 · 3 containers · 1 other session running    [Show all] [Stop all]
-```
+![The strip: a server on port 4020, 2 containers, 1 other session running, with Show all and Stop all buttons](docs/strip.png)
+
+**Show all**, or `/services`, lists what each session has running:
+
+![The services panel: two sessions, each with its servers, containers and ports, and a Stop button](docs/services.png)
 
 ## Features
 
