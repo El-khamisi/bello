@@ -396,8 +396,10 @@ class Remove(Case):
 
 
 class Serve(Case):
-    """The app runs as python's own web server, behind a shell, as npm and others do."""
-    APP = 'echo "on $PORT"; python3 -m http.server "$PORT" --bind 127.0.0.1; exit 3'
+    """The app is a program behind a shell, as with npm and others."""
+    # Not http.server: it looks up its own name first, which can take half a minute on a Mac.
+    LISTEN = "import os, socket, time; s = socket.create_server(('127.0.0.1', int(os.environ['PORT']))); time.sleep(60)"
+    APP = f'echo "on $PORT"; python3 -c "{LISTEN}"; exit 3'
 
     def make(self, **config):
         self.configure(**{"ports": {"PORT": "23000+n"}, "serve": self.APP, **config})
