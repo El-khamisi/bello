@@ -270,7 +270,7 @@ def merged(project, tree, online):
 
 def running(path):
     servers = [(pid, name) for pid, name, _, cwd, _ in services.servers() if under(cwd, path)]
-    boxes = [cid for cid, _, folder in services.containers() if under(folder, path)]
+    boxes = [cid for cid, _, folder, _ in services.containers() if under(folder, path)]
     return servers, boxes
 
 

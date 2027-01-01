@@ -1,6 +1,6 @@
 {
   "name": "bello",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "See what each Claude Code session left running, and give each feature its own git worktree, ports and database",
   "author": { "name": "El-khamisi", "url": "https://github.com/El-khamisi" },
   "repository": "https://github.com/El-khamisi/bello",

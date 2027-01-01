@@ -22,5 +22,5 @@ jobs:
       # Each class has its own folders and ports, so they can run side by side.
       - run: |
           cd tests
-          printf 'test_worktrees.%s\n' Merged New Remove Speed Mac Examples |
+          printf 'test_worktrees.%s\n' Merged New Remove Speed Mac Docker Examples |
             xargs -P 3 -n 1 python3 -m unittest -v

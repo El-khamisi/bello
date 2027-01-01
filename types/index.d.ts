@@ -3,6 +3,7 @@ export type Service = {
   id: string
   name: string
   ports: number[]
+  web: number[] // those of the ports that a browser can open
 }
 export type Group = {
   key: string
