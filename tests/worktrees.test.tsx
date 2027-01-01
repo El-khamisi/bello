@@ -2,10 +2,12 @@ import { expect, mock, test } from 'claude-code/testing'
 
 const done = {
   path: '/code/shop-login', branch: 'login', tip: 'aaa', ports: [4001], changes: 0,
-  merged: 'yes', running: 2, isCurrent: false, hasTeardown: true,
+  merged: 'yes', running: 2, isCurrent: false, hasTeardown: true, canAdopt: false, keepsData: false,
 }
 const open = { ...done, path: '/code/shop-search', branch: 'search', tip: 'bbb', merged: 'unknown' }
 const edited = { ...done, path: '/code/shop-cart', branch: 'cart', changes: 3 }
+const foreign = { ...done, path: '/code/shop-mine', branch: 'mine', hasTeardown: false, canAdopt: true, keepsData: true }
+const look = { path: foreign.path, digest: 'd1', teardown: 'docker compose down -v', ports: [4003], volumes: ['shop-mine_db'] }
 const current = { ...done, path: '/code/shop-now', branch: 'now', isCurrent: true }
 
 const scroll = { offset: 0, bodyRows: 40 }
@@ -31,6 +33,10 @@ const start = async ($: any, on: any, worktrees: any[], extra: any = {}) => {
     calls.push(args)
     if (args[0] === 'rm' && extra.fails) {
       return { value: { exitCode: 1, stdout: '', stderr: `error: ${extra.fails}\n` } }
+    }
+    if (args[0] === 'adopt') {
+      if (extra.refuses) return { value: { exitCode: 1, stdout: '', stderr: `error: ${extra.refuses}\n` } }
+      return { value: { exitCode: 0, stdout: JSON.stringify(args[2] ? { adopted: args[1] } : look), stderr: '' } }
     }
     const list = { repo: 'shop', base: 'main', behind: 0, problem: '', allow: null, isSetUp: true, worktrees, ...extra.list }
     const out = args[0] === 'list' ? list : args[0] === 'rm' ? { removed: args[1], notes: [] } : { trusted: true }
@@ -186,3 +192,40 @@ for (const [name, project, told] of [
     if (told) expect(ours?.text).toContain('"/code/shop" and its base branch is trunk')
   })
 }
+
+const adoptions = (calls: string[][]) => calls.filter(c => c[0] === 'adopt')
+
+test('adopt shows what it means, and Not now adopts nothing', async ($, on) => {
+  const { ui, calls } = await start($, on, [foreign, done])
+  expect(await ui.find({ key: `adopt ${done.path}` })).toBeUndefined()
+  await ui.press({ key: `adopt ${foreign.path}` })
+  expect(await ui.find({ type: 'Text', text: /docker compose down -v/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /shop-mine_db/ })).toBeDefined()
+  await ui.press({ key: `leave ${foreign.path}` })
+  expect(await ui.find({ key: `take ${foreign.path}` })).toBeUndefined()
+  expect(adoptions(calls)).toEqual([['adopt', foreign.path]])
+  await ui.unmount()
+})
+
+test('adopting sends back exactly what was shown', async ($, on) => {
+  const { ui, calls } = await start($, on, [foreign])
+  await ui.press({ key: `adopt ${foreign.path}` })
+  await ui.press({ key: `take ${foreign.path}` })
+  expect(adoptions(calls)).toEqual([['adopt', foreign.path], ['adopt', foreign.path, '--seen', 'd1']])
+  await ui.unmount()
+})
+
+test('a worktree that is not its own says why it cannot be adopted', async ($, on) => {
+  const { ui } = await start($, on, [foreign], { refuses: "its DB_PORT is the same as the main checkout's" })
+  await ui.press({ key: `adopt ${foreign.path}` })
+  expect(await ui.find({ type: 'Text', text: /Can't adopt shop-mine: its DB_PORT is the same/ })).toBeDefined()
+  expect(await ui.find({ key: `take ${foreign.path}` })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('clean up says when a database is left behind', async ($, on) => {
+  const { ui } = await start($, on, [foreign])
+  await ui.press({ key: `clean ${foreign.path}` })
+  expect(await ui.find({ type: 'Text', text: /left behind: adopt it first/ })).toBeDefined()
+  await ui.unmount()
+})

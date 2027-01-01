@@ -51,6 +51,8 @@ worktrees.py reset <branch>   # deletes the worktree's data, then sets it up aga
 
 `serve` returns once the app listens; `"state": "starting"` means it hasn't yet after 90 seconds, so look at the log. Give the user the link. Before `reset`, say that it deletes this worktree's database and uploads, and get a yes, unless they asked for exactly that.
 
+**"adopt it first":** bello didn't make this worktree. `worktrees.py adopt <branch>` only looks, and prints what adopting would mean. Show the user its `teardown` and `volumes`, and say that Clean up and reset will then delete that data. On a yes, run it again with `--seen <digest>`. If it refuses, tell the user why. Don't edit the env file to get past it, unless the user agrees that the worktree should get its own ports and data.
+
 ## 5. Finish
 
 When the work is approved or ready to merge, use the `finish-feature` skill.

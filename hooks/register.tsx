@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register } from 'claude-code'
 
-import type { Allow, App, Group, Service, Snapshot, Worktree, Worktrees } from '../types'
+import type { Adoption, Allow, App, Group, Service, Snapshot, Worktree, Worktrees } from '../types'
 
 const PANE = 'services'
 const TREES = 'worktrees'
@@ -21,6 +21,8 @@ const confirming = atom({ plugin: 'bello', key: 'confirming' } as const, '')
 const removing = atom({ plugin: 'bello', key: 'removing' } as const, [])
 const worktreeError = atom({ plugin: 'bello', key: 'worktreeError' } as const, '')
 
+const adopting = atom({ plugin: 'bello', key: 'adopting' } as const, '')
+const adoption = atom({ plugin: 'bello', key: 'adoption' } as const, null)
 const apps = atom({ plugin: 'bello', key: 'apps' } as const, [])
 const working = atom({ plugin: 'bello', key: 'working' } as const, {})
 const resetting = atom({ plugin: 'bello', key: 'resetting' } as const, '')
@@ -151,6 +153,7 @@ const checkWorktrees = async ($: EngineInterface) => {
 
 const openWorktrees = async ($: EngineInterface) => {
   await update($, confirming, () => '')
+  await update($, adoption, () => null)
   await update($, worktreeError, () => '')
   await $.ui.open({ id: TREES, title: 'Worktrees' })
   void checkWorktrees($)
@@ -200,6 +203,28 @@ const cleanUp = async ($: EngineInterface, one: Worktree) => {
 
 const folder = (one: Worktree) => nameOf(one.path)
 
+// First looks, which changes nothing; the yes sends back the digest of what was shown.
+const adopt = async ($: EngineInterface, one: Worktree, seen?: Adoption) => {
+  if ((await read($, adopting)) !== '') return
+  await update($, adopting, () => one.path)
+  await update($, confirming, () => '')
+  await update($, adoption, () => null)
+  await update($, worktreeError, () => '')
+  try {
+    const answer = await tree($, ['adopt', one.path, ...(seen ? ['--seen', seen.digest] : [])])
+    if (seen) $.ui.toast(`bello now looks after ${folder(one)}`)
+    else await update($, adoption, () => answer as Adoption)
+  } catch (e) {
+    await update($, worktreeError, () => `Can't adopt ${folder(one)}: ${visible(message(e))}`)
+  } finally {
+    await update($, adopting, () => '')
+    if (seen) {
+      await checkWorktrees($)
+      await poll($)
+    }
+  }
+}
+
 const state = (one: Worktree, base: string) => {
   const merged = {
     yes: `merged into ${base}`,
@@ -212,6 +237,7 @@ const state = (one: Worktree, base: string) => {
   return [
     merged,
     one.changes !== 0 && changes,
+    one.canAdopt && 'not made by bello',
     one.running > 0 && `${one.running} running`,
     ...one.ports.map(port => `:${port}`),
   ].filter(Boolean).join(' · ')
@@ -221,6 +247,7 @@ const consequence = (one: Worktree) =>
   [
     one.running > 0 && 'Stops its services.',
     `Deletes the folder, with ignored files such as .env${one.hasTeardown ? ', and runs "teardown", which can delete its database' : ''}.`,
+    one.keepsData && `If it has a database of its own, that is left behind${one.canAdopt ? ': adopt it first to delete that too' : ''}.`,
     !isSafe(one) && 'Its work is not known to be merged; the branch is kept.',
   ].filter(Boolean).join(' ')
 
@@ -479,6 +506,8 @@ export const register: Register = on => {
     const found = await read($, worktrees)
     const checking = await read($, isChecking)
     const asked = await read($, confirming)
+    const looking = await read($, adopting)
+    const offer = await read($, adoption)
     const busy = await read($, removing)
     const problem = await read($, worktreeError)
 
@@ -511,24 +540,47 @@ export const register: Register = on => {
         {found?.worktrees.map(one => (
           <Box key={one.path} flexDirection="column">
             <Box gap={1} justifyContent="space-between">
-              <Box flexDirection="column">
-                <Text bold>
-                  {one.branch || folder(one)}
-                  {one.isCurrent ? <Text dimColor> (this session)</Text> : ''}
-                </Text>
-                <Text color={isSafe(one) && one.changes === 0 ? 'success' : undefined}>{state(one, found.base)}</Text>
-                <Text dimColor>{one.path}</Text>
+              <Text bold>
+                {one.branch || folder(one)}
+                {one.isCurrent ? <Text dimColor> (this session)</Text> : ''}
+              </Text>
+              <Box gap={1}>
+                {one.canAdopt && !busy.includes(one.path) && offer?.path !== one.path && (
+                  <Button
+                    key={`adopt ${one.path}`}
+                    label={looking === one.path ? 'Checking…' : 'Adopt'}
+                    onPress={() => void adopt($, one)}
+                  />
+                )}
+                {!one.isCurrent && one.changes === 0 && asked !== one.path && (
+                  <Button
+                    key={`clean ${one.path}`}
+                    label={busy.includes(one.path) ? 'Cleaning up…' : 'Clean up'}
+                    onPress={() => void (busy.includes(one.path) || update($, confirming, () => one.path))}
+                  />
+                )}
               </Box>
-              {!one.isCurrent && one.changes === 0 && asked !== one.path && (
-                <Button
-                  key={`clean ${one.path}`}
-                  label={busy.includes(one.path) ? 'Cleaning up…' : 'Clean up'}
-                  onPress={() => void (busy.includes(one.path) || update($, confirming, () => one.path))}
-                />
-              )}
             </Box>
+            <Text color={isSafe(one) && one.changes === 0 ? 'success' : undefined}>{state(one, found.base)}</Text>
+            <Text dimColor>{one.path}</Text>
+            {offer?.path === one.path && (
+              <Box flexDirection="column">
+                <Text color="warning">
+                  {offer.teardown
+                    ? 'Nothing is deleted now. Clean up and Reset data will then delete its data, with:'
+                    : 'Nothing is deleted. You can then start and restart it in /services.'}
+                </Text>
+                {offer.teardown !== '' && <Text>  {visible(offer.teardown)}</Text>}
+                {offer.volumes.length > 0 && <Text>Its Docker volumes, used by nothing else:</Text>}
+                {offer.volumes.map(name => <Text key={name}>  {name}</Text>)}
+                <Box gap={1}>
+                  <Button key={`leave ${one.path}`} label="Not now" dimColor onPress={() => void update($, adoption, () => null)} />
+                  <Button key={`take ${one.path}`} label="Adopt" onPress={() => void adopt($, one, offer)} />
+                </Box>
+              </Box>
+            )}
             {asked === one.path && (
-              <Box gap={1} justifyContent="space-between">
+              <Box flexDirection="column">
                 <Text color="warning">{consequence(one)}</Text>
                 <Box gap={1}>
                   <Button key={`keep ${one.path}`} label="Keep" dimColor onPress={() => void update($, confirming, () => '')} />

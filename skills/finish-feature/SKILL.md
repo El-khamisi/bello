@@ -64,4 +64,6 @@ Removing a worktree deletes its folder and, through `teardown`, its database and
 2. From the main checkout, run `worktrees.py rm <branch>`.
 3. Tell the user what it reports: whether the branch was kept and the base updated.
 
+If bello didn't make the worktree, its database and uploads are left behind. To delete those too, adopt it before removing it, as the `start-feature` skill describes.
+
 It refuses if there is uncommitted work or if it can't confirm the merge. Don't work around a refusal: no `git worktree remove --force`, and `--unmerged` only if the user, told that the work isn't known to be merged, still wants it gone.

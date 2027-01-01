@@ -483,8 +483,8 @@ class Serve(Case):
         self.make()
         self.bello("reset", "login", fails='add "teardown"')
         self.git("worktree", "add", "-qb", "mine", str(self.dir / "mine"))
-        self.bello("serve", "mine", fails="did not create this worktree")
-        self.bello("reset", "mine", fails="did not create this worktree")
+        self.bello("serve", "mine", fails="adopt it first")
+        self.bello("reset", "mine", fails="adopt it first")
         self.bello("serve", "main", fails="no worktree")
         self.configure(allow=False, serve="touch ../ran")
         self.bello("serve", "login", fails="not allowed yet")
@@ -502,6 +502,109 @@ class Serve(Case):
     def test_settings_without_serve_stay_allowed(self):
         old = {k: v for k, v in settings.DEFAULTS.items() if k != "serve"}
         self.assertEqual(settings.digest(old), settings.digest(settings.DEFAULTS))
+
+
+class Adopt(Case):
+    """Docker is a script here: it prints the containers and volumes a test asks for."""
+
+    def setUp(self):
+        super().setUp()
+        (self.dir / "bin").mkdir(exist_ok=True)
+        docker = self.dir / "bin" / "docker"
+        docker.write_text('#!/bin/sh\ncd "$(dirname "$0")"\ncase "$1" in\n  ps) [ "$2" != -a ] || cat boxes;;\n  volume) cat volumes;;\n'
+                          '  *) exit 1;;\nesac\n')
+        docker.chmod(0o755)
+        self.env["PATH"] = f"{self.dir / 'bin'}:{self.env['PATH']}"
+        self.path = self.dir / "shop-mine"
+        self.docker([("shop-mine", self.path, "shop-mine_db")], ["shop-mine_db"])
+        (self.repo / ".env").write_text("PORT=4000\nSECRET=x\n")
+        self.configure(ports={"PORT": "4000+n", "DB_PORT": "5432+n"}, env={"DB_NAME": "{slug_}", "MODE": "dev"},
+                       start="docker compose up -d", teardown='echo "$COMPOSE_PROJECT_NAME $DB_PORT" >> "$BELLO_MAIN/../torn"')
+        self.git("worktree", "add", "-qb", "mine", str(self.path))
+        self.values()
+
+    def docker(self, boxes, volumes):
+        (self.dir / "bin" / "boxes").write_text("".join("\t".join(map(str, box)) + "\n" for box in boxes))
+        (self.dir / "bin" / "volumes").write_text("".join(v + "\n" for v in volumes))
+
+    def values(self, **changed):
+        found = {"PORT": "4003", "DB_PORT": "5435", "DB_NAME": "shop_mine", "COMPOSE_PROJECT_NAME": "shop-mine", **changed}
+        (self.path / ".env").write_text("SECRET=x\n" + "".join(f"export {k}={v}\n" for k, v in found.items() if v))
+
+    def refused(self, why):
+        self.bello("adopt", "mine", fails=why)
+        self.assertTrue(self.state("mine")["canAdopt"])
+
+    def test_it_looks_first_then_clean_up_deletes_its_data_too(self):
+        self.assertTrue(self.state("mine")["canAdopt"])
+        look = self.bello("adopt", "mine")
+        self.assertEqual(look["volumes"], ["shop-mine_db"])
+        self.assertEqual(look["ports"], [4003, 5435])
+        self.assertTrue(self.state("mine")["canAdopt"], "looking must change nothing")
+        self.bello("adopt", "mine", "--seen", look["digest"])
+        row = self.state("mine")
+        self.assertEqual((row["canAdopt"], row["hasTeardown"], row["ports"]), (False, True, [4003, 5435]))
+        self.bello("adopt", "mine", fails="already looks after")
+        # The next worktree gets other ports.
+        self.bello("new", "next", env={"PATH": self.env["PATH"]}, fails='"start" failed')
+        self.assertNotIn(4003, self.state("next")["ports"])
+        self.docker([], ["shop-mine_db"])
+        self.bello("rm", "mine", "--unmerged")
+        self.assertEqual((self.dir / "torn").read_text(), "shop-mine 5435\n")
+
+    def test_what_changed_since_the_look_is_refused(self):
+        seen = self.bello("adopt", "mine")["digest"]
+        self.docker([("shop-mine", self.path, "")], ["shop-mine_db", "shop-mine_uploads"])
+        self.bello("adopt", "mine", "--seen", seen, fails="has changed since you looked")
+        self.assertTrue(self.state("mine")["canAdopt"])
+
+    def test_ports_and_values_must_be_its_own(self):
+        for changed, why in (
+            ({"DB_PORT": ""}, "doesn't set DB_PORT"),
+            ({"DB_PORT": "5432"}, "DB_PORT is the same as the main checkout's"),
+            ({"PORT": "4000"}, "PORT is the same as the main checkout's"),
+            ({"DB_NAME": ""}, "doesn't set DB_NAME"),
+        ):
+            with self.subTest(changed):
+                self.values(**changed)
+                self.refused(why)
+        (self.path / ".env").unlink()
+        self.refused("doesn't set PORT")
+
+    def test_values_of_another_worktree_are_refused(self):
+        other = self.dir / "shop-other"
+        self.git("worktree", "add", "-qb", "other", str(other))
+        shutil.copy(self.path / ".env", other / ".env")
+        self.refused("PORT is the same as in shop-other")
+
+    def test_its_compose_project_must_be_its_own(self):
+        box = ("shop-mine", self.path, "shop-mine_db")
+        for boxes, name, why in (
+            ([box], "shop", "in the Compose project shop-mine, not in shop"),
+            ([], "shop", "Compose project shop is also used by"),
+            ([box, ("shop-mine", self.repo, "")], "shop-mine", "shop-mine is also used by .*/shop"),
+            ([box, ("blog", "/srv/blog", "x,shop-mine_db")], "shop-mine", "volume shop-mine_db is also used by blog"),
+            ([box, ("", "", "shop-mine_db")], "shop-mine", "also used by another container"),
+            ([], "", "set COMPOSE_PROJECT_NAME"),
+        ):
+            with self.subTest(why):
+                self.docker(boxes, ["shop-mine_db"])
+                self.values(COMPOSE_PROJECT_NAME=name)
+                self.refused(why)
+
+    def test_the_name_can_come_from_its_containers(self):
+        self.values(COMPOSE_PROJECT_NAME="")
+        self.bello("adopt", "mine", "--seen", self.bello("adopt", "mine")["digest"])
+        self.assertTrue(self.state("mine")["hasTeardown"])
+
+    def test_without_docker_to_ask_it_refuses(self):
+        (self.dir / "bin" / "docker").write_text("#!/bin/sh\necho 'daemon is not running' >&2\nexit 1\n")
+        self.refused("can't ask Docker .*daemon is not running")
+
+    def test_commands_must_be_allowed(self):
+        self.configure(allow=False, teardown="touch ../ran")
+        self.bello("adopt", "mine", fails="not allowed yet")
+        self.assertFalse(self.state("mine")["canAdopt"])
 
 
 class Speed(Case):
