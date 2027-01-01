@@ -18,6 +18,7 @@ A strip above the prompt shows the current session's services:
 - **Start, restart, reset.** One click [runs a worktree's app](#start-restart-and-reset), restarts it, or gives it fresh data. If it crashes, you see why.
 - **One feature, one worktree.** Ask for a feature, and Claude offers [a worktree](#worktrees) with its own ports, services, database and dependencies.
 - **Setup in one command.** `/bello:setup` writes your `.bello.json`, shows any other change as one diff, and commits on your yes.
+- **Adopt the ones you already have.** [Adopt](#adopting-a-worktree) gives a worktree you made yourself the same buttons, once it is sure its data is its own.
 - **Clean up without losing work.** `/worktrees` shows what's merged, uncommitted or running. [Clean up](#what-clean-up-does) refuses if there is uncommitted work.
 - **From done to pull request.** Say "finish it" for a review, tidy commits and an offer to open a pull or merge request, or merge locally. Nothing is pushed without your yes.
 - **Knows what's merged.** Merge commits, squashes and rebases, from git first, then `gh` or `glab`.
@@ -116,7 +117,7 @@ Any setting can be overridden by a variable: `BELLO_BASE`, `BELLO_ENV_FILE`, or 
 
 ### Start, Restart and Reset
 
-With `serve` or `start` in `.bello.json`, `/services` also lists the project's worktrees that bello made, running or not:
+With `serve` or `start` in `.bello.json`, `/services` also lists the project's worktrees that bello made or adopted, running or not:
 
 - **Start** runs `start`, for the services, then `serve`, for the app, in the background. It waits up to 90 seconds for the app to open a port. The app keeps running when the session ends.
 - **Restart** does the same after stopping every server in the worktree, including one you started yourself. Containers stay up.
@@ -125,7 +126,20 @@ With `serve` or `start` in `.bello.json`, `/services` also lists the project's w
 
 Each can take ten minutes at most from the panel. Claude can do the same: ask it to start, restart or reset the app.
 
-Worktrees bello didn't make, and the main checkout, have no such buttons, since their ports and data may be shared.
+The main checkout has no such buttons. A worktree bello didn't make gets them once you [adopt it](#adopting-a-worktree), since its ports and data may be shared.
+
+### Adopting a worktree
+
+`/worktrees` shows an **Adopt** button on worktrees bello didn't make, if `.bello.json` has a `start`, `serve` or `teardown`. Adopting changes nothing in the worktree: bello notes its ports, variables and Compose project, and from then on treats it like one it made. Clean up then deletes its data too.
+
+![Adopting a worktree: the teardown command, its Docker volume, and the buttons Not now and Adopt](docs/adopt.png)
+
+It first shows the `teardown` command and the Docker volumes that are the worktree's own, and asks. It refuses, and says why, unless it can tell that nothing is shared:
+
+- The worktree's env file sets every variable in `ports`, and every one in `env` that differs between worktrees, to values that neither the main checkout nor another worktree has.
+- With Docker, its Compose project has no containers from another folder, its volumes are used by no other container, and the name isn't the main checkout's. `COMPOSE_PROJECT_NAME` must be in the env file, unless the worktree's containers already show it.
+
+It can't see inside your `teardown`. If yours deletes something by a fixed name, such as one shared database, don't adopt.
 
 ### What Clean up does
 
@@ -133,7 +147,7 @@ It asks first. Then it stops the worktree's services, runs `teardown`, deletes t
 
 - It refuses if there is uncommitted work, if a Claude session is open in the worktree, or if it can't check what is running there.
 - It recognises merge commits, squashes and rebases from git, then asks GitHub or GitLab. If it can't confirm the merge, it warns you and keeps the branch.
-- It runs `teardown` only for worktrees bello made, because others may share your main checkout's database.
+- It runs `teardown` only for worktrees bello made or [adopted](#adopting-a-worktree), because others may share your main checkout's database.
 
 Claude Code asks for your approval when a session enters a worktree outside `.claude/worktrees/`. To avoid that, set `"path": ".claude/worktrees/{branch}"` and add that folder to `.gitignore`.
 

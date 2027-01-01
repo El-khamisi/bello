@@ -3,6 +3,9 @@
 
   worktrees.py new <branch> [base]    create a worktree, then run "start" and "setup"
   worktrees.py setup <branch>         run "start" and "setup" again in it
+  worktrees.py adopt <branch>         JSON: what adopting a worktree bello didn't make would mean
+  worktrees.py adopt <branch> --seen <digest>
+                                      adopt it, if that is still what it means
   worktrees.py serve <branch>         start its services and its app ("serve"), or restart the app
   worktrees.py stop <branch>          stop its app and services; nothing is removed
   worktrees.py reset <branch>         delete its data with "teardown", then run "start" and "setup"
@@ -20,6 +23,7 @@ Settings are in .bello.json in the main checkout; see the README.
 """
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -479,7 +483,7 @@ def setup(project, tree):
     project.usable()
     made = record(tree["path"])
     if made is None:
-        raise Problem("bello did not create this worktree, so it has no ports of its own")
+        raise Problem("bello did not create this worktree, so its ports and data may be shared: adopt it first")
     env = {**os.environ, **command_env(project, tree, made["env"])}
     for name in ("start", "setup"):
         command = project.settings[name]
@@ -492,6 +496,100 @@ def setup(project, tree):
     print(f"ready: {tree['path']}")
 
 
+# Adopting a worktree that bello didn't make. From then on "teardown" runs in it, so it
+# must be certain that its ports, services and data are not the main checkout's or
+# another worktree's. When in doubt it refuses, and says what is missing.
+
+def uses_compose(project, path):
+    text = " ".join(project.settings[name] for name in ("start", "setup", "serve", "teardown"))
+    return "docker" in text or any(os.path.exists(os.path.join(path, f)) for f in COMPOSE_FILES)
+
+
+def own_values(project, tree):
+    """The values in its env file for the variables bello would have set. All must be its own."""
+    s, name = project.settings, project.settings["envFile"]
+    mine = assignments(services.read(os.path.join(tree["path"], name)))
+    main = assignments(services.read(os.path.join(project.main, name)))
+    first = {key: str(port) for key, port in ports_at(s["ports"], 0).items()}
+    # A template such as {slug} gives each worktree its own value; plain text is the same in all.
+    varied = [key for key, text in s["env"].items() if re.search(r"\{(?!repo\})\w+\}", text)]
+    others = [(t, {**assignments(services.read(os.path.join(t["path"], name))),
+                   **(record(t["path"]) or {}).get("env", {})})
+              for t in project.trees if t["path"] not in (project.main, tree["path"])]
+    values = {}
+    for key in [*s["ports"], *varied]:
+        value = mine.get(key, "")
+        if not value or key in s["ports"] and not value.isdigit():
+            raise Problem(f"its {name} doesn't set {key}, so it may use the main checkout's")
+        if value in (main.get(key), first.get(key)):
+            raise Problem(f"its {key} is the same as the main checkout's")
+        for other, theirs in others:
+            if theirs.get(key) == value:
+                raise Problem(f"its {key} is the same as in {os.path.basename(other['path'])}")
+        values[key] = value
+    values.update({key: mine[key] for key in s["env"] if key in mine})
+    if mine.get("COMPOSE_PROJECT_NAME"):
+        values["COMPOSE_PROJECT_NAME"] = mine["COMPOSE_PROJECT_NAME"]
+    return values, mine.get("WORKTREE_SESSION")
+
+
+def own_compose(project, tree, name):
+    """Its Compose project, and the volumes of it, once no other folder or project uses them."""
+    label = '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
+    ran = run(["docker", "ps", "-a", "--no-trunc", "--format", label + "\t{{.Mounts}}"], project.main)
+    if ran.returncode != 0:
+        raise Problem(f"can't ask Docker what it runs: {last_line(ran)}")
+    boxes = [line.split("\t") for line in ran.stdout.splitlines()]
+    here = {found for found, folder, _ in boxes if folder and under(folder, tree["path"])}
+    if len(here) > 1 or name and here - {name}:
+        raise Problem(f"its containers are in the Compose project {', '.join(sorted(here))}, "
+                      f"not in {name or 'one of its own'}")
+    name = name or "".join(here)
+    if not name:
+        raise Problem(f"set COMPOSE_PROJECT_NAME in its {project.settings['envFile']}, "
+                      "so that its containers can be told from others")
+    elsewhere = [folder for found, folder, _ in boxes if found == name and not (folder and under(folder, tree["path"]))]
+    if name in main_compose_names(project) or elsewhere:
+        raise Problem(f"its Compose project {name} is also used by {(elsewhere or [project.main])[0] or 'others'}")
+    ran = run(["docker", "volume", "ls", "--filter", f"label=com.docker.compose.project={name}",
+               "--format", "{{.Name}}"], project.main)
+    if ran.returncode != 0:
+        raise Problem(f"can't ask Docker for its volumes: {last_line(ran)}")
+    volumes = sorted(ran.stdout.split())
+    for found, _, mounts in boxes:
+        shared = set(volumes) & set(mounts.split(","))
+        if found != name and shared:
+            raise Problem(f"its volume {min(shared)} is also used by {found or 'another container'}")
+    return name, volumes
+
+
+def adopt(project, name, seen):
+    project.usable()
+    tree, s = project.tree(name), project.settings
+    path = tree["path"]
+    if record(path) is not None:
+        raise Problem("bello already looks after this worktree")
+    if not any(s[key] for key in ("start", "serve", "teardown")):
+        raise Problem(f"{settings.FILE} has no start, serve or teardown, so there is nothing to adopt it for")
+    values, session = own_values(project, tree)
+    volumes = []
+    if uses_compose(project, path):
+        values["COMPOSE_PROJECT_NAME"], volumes = own_compose(project, tree, values.get("COMPOSE_PROJECT_NAME", ""))
+    means = json.dumps([path, values, volumes, settings.digest(s)], sort_keys=True)
+    digest = hashlib.sha256(means.encode()).hexdigest()
+    if not seen:
+        return {"path": path, "digest": digest, "teardown": s["teardown"],
+                "ports": [int(values[key]) for key in s["ports"]],
+                "volumes": volumes}
+    if seen != digest:
+        raise Problem("it has changed since you looked; look again")
+    n = next((n for n in range(1, 500) if s["ports"] and all(
+        values[key] == str(port) for key, port in ports_at(s["ports"], n).items())), 0)
+    with open(record_path(path), "x", encoding="utf-8") as f:
+        json.dump({"n": n, "env": values, "session": session, "path": os.environ.get("PATH", ""), "adopted": True}, f)
+    return {"adopted": path}
+
+
 # Its app
 
 def own(project, name):
@@ -500,7 +598,7 @@ def own(project, name):
     tree = project.tree(name)
     made = record(tree["path"])
     if made is None:
-        raise Problem("bello did not create this worktree, so it has no ports and data of its own")
+        raise Problem("bello did not create this worktree, so its ports and data may be shared: adopt it first")
     return tree, made
 
 
@@ -538,6 +636,8 @@ def app_env(project, tree, made):
     now = os.environ.get("PATH", "").split(os.pathsep)
     more = [p for p in made.get("path", "").split(os.pathsep) if p and p not in now]
     env = {**os.environ, **command_env(project, tree, made["env"]), "PATH": os.pathsep.join([*now, *more])}
+    # With its containers, whoever starts it: under the session that made it, else under its folder.
+    env.pop("CLAUDE_CODE_SESSION_ID", None)
     if made.get("session"):
         env["CLAUDE_CODE_SESSION_ID"] = made["session"]
     return env
@@ -678,6 +778,8 @@ def listing(cwd, online):
         return {"repo": None, "base": "", "behind": 0, "problem": "", "allow": None,
                 "isSetUp": False, "worktrees": []}
     note = project.fetch() if online else ""
+    allowed = not project.problem and settings.is_trusted(project.main, project.settings)
+    worth = any(project.settings[name] for name in ("start", "serve", "teardown"))
 
     def row(tree):
         made = record(tree["path"]) or {}
@@ -697,6 +799,8 @@ def listing(cwd, online):
             "running": len(servers) + len(boxes),
             "isCurrent": under(cwd, tree["path"]),
             "hasTeardown": bool(made and project.settings["teardown"]),
+            "canAdopt": bool(not made and allowed and worth),
+            "keepsData": bool(not made and project.settings["teardown"]),
         }
 
     with ThreadPoolExecutor(8) as pool:
@@ -767,7 +871,7 @@ def remove(project, tree, cwd, allow_unmerged, tip):
         # Only for worktrees bello made: another one may share the main checkout's data.
         tear_down(project, tree, made)
     elif s["teardown"]:
-        notes.append("bello did not create it, so its services were stopped but their data kept")
+        notes.append("bello did not create or adopt it, so its services were stopped but their data kept")
     ran = git(project.main, "worktree", "remove", path, timeout=300)
     if ran.returncode != 0:
         raise Problem(last_line(ran))
@@ -820,6 +924,11 @@ def main(args):
         at = args.index("--tip")
         tip = args[at + 1]
         del args[at:at + 2]
+    seen = ""
+    if "--seen" in args[:-1]:
+        at = args.index("--seen")
+        seen = args[at + 1]
+        del args[at:at + 2]
     command, rest = (args or [""])[0], args[1:]
     if command == "list" and not rest:
         return listing(cwd, online)
@@ -839,6 +948,8 @@ def main(args):
     if command == "setup" and len(rest) == 1:
         project = Project(cwd)
         return setup(project, project.tree(rest[0]))
+    if command == "adopt" and len(rest) == 1:
+        return adopt(Project(cwd), *rest, seen)
     if command == "serve" and len(rest) == 1:
         return serve(Project(cwd), *rest)
     if command == "reset" and len(rest) == 1:

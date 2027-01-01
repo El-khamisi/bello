@@ -24,8 +24,12 @@ export type Worktree = {
   running: number
   isCurrent: boolean
   hasTeardown: boolean
+  canAdopt: boolean
+  keepsData: boolean // clean up would leave its database behind, as bello didn't make it
 }
-// A worktree bello made, and its app: what "serve" runs.
+// What adopting a worktree would mean. The digest goes back with the yes.
+export type Adoption = { path: string; digest: string; teardown: string; ports: number[]; volumes: string[] }
+// A worktree bello made or adopted, and its app: what "serve" runs.
 export type App = {
   path: string
   branch: string
@@ -63,6 +67,8 @@ declare module 'claude-code' {
       confirming: string
       removing: string[]
       worktreeError: string
+      adopting: string
+      adoption: Adoption | null
       apps: App[]
       working: Record<string, string>
       resetting: string
