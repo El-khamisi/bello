@@ -4,6 +4,7 @@ export type Service = {
   name: string
   ports: number[]
   web: number[] // those of the ports that a browser can open
+  folder: string
 }
 export type Group = {
   key: string
@@ -24,6 +25,16 @@ export type Worktree = {
   isCurrent: boolean
   hasTeardown: boolean
 }
+// A worktree bello made, and its app: what "serve" runs.
+export type App = {
+  path: string
+  branch: string
+  state: 'running' | 'starting' | 'failed' | 'stopped'
+  why: string // the last line a failed app printed
+  ports: number[]
+  canReset: boolean
+}
+export type Log = { title: string; lines: string[] }
 export type Allow = {
   repo: string
   digest: string
@@ -52,6 +63,11 @@ declare module 'claude-code' {
       confirming: string
       removing: string[]
       worktreeError: string
+      apps: App[]
+      working: Record<string, string>
+      resetting: string
+      appError: string
+      log: Log | null
     }
   }
 }

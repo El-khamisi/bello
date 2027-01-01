@@ -166,6 +166,63 @@ def claudes():
             if pid.isdigit() and read(f"/proc/{pid}/comm").strip() == "claude"]
 
 
+# The app bello itself started in a worktree ("serve"). A note in git's folder for the
+# worktree says which process it is, and whether it was stopped on purpose.
+
+def git_folder(folder):
+    path = f"{folder}/.git"
+    if os.path.isdir(path):
+        return path
+    pointer = read(path).removeprefix("gitdir:").strip()
+    return os.path.join(folder, pointer) if pointer else None
+
+
+def boot():
+    """Names this run of the computer: after a restart, old pids mean nothing."""
+    return (run("sysctl", "-n", "kern.boottime") if MAC else read("/proc/sys/kernel/random/boot_id")).strip()
+
+
+def started(pid):
+    """When the process began, or "" if it is gone. With the pid, it names one process for good."""
+    if MAC:
+        found = run("ps", "-o", "stat=,lstart=", "-p", str(pid)).split(None, 1)
+        return found[1].strip() if len(found) == 2 and found[0][0] != "Z" else ""
+    fields = read(f"/proc/{pid}/stat").rpartition(")")[2].split()
+    return fields[19] if len(fields) > 19 and fields[0] != "Z" else ""
+
+
+def served(folder):
+    try:
+        found = json.loads(read(f"{git_folder(folder)}/bello-serve.json"))
+        return found if isinstance(found, dict) else None
+    except ValueError:
+        return None
+
+
+def note_served(folder, note):
+    path = f"{git_folder(folder)}/bello-serve.json"
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        json.dump(note, f)
+    os.replace(path + ".new", path)
+
+
+def is_up(note):
+    return bool(note) and note.get("boot") == boot() and started(note.get("pid")) == note.get("started") != ""
+
+
+def end_served(folder):
+    """Stop the app bello started there, with all it started in turn, such as a file watcher."""
+    note = served(folder)
+    if not note:
+        return
+    note_served(folder, {**note, "stopped": True})
+    if is_up(note):
+        try:
+            os.killpg(note["pid"], signal.SIGTERM)
+        except OSError:
+            pass
+
+
 def first_ephemeral_port():
     found = run("sysctl", "-n", "net.inet.ip.portrange.first") if MAC else \
         read("/proc/sys/net/ipv4/ip_local_port_range")
@@ -213,7 +270,7 @@ def scan():
         name = os.path.basename(folder)
         if name not in g["folders"]:
             g["folders"].append(name)
-        g["services"].append(service)
+        g["services"].append({**service, "folder": folder})
 
     for pid, name, ports, cwd, cli in servers():
         root = repo_root(cwd)
@@ -237,6 +294,8 @@ def stop(key):
     group = next((g for g in scan()["groups"] if g["key"] == key), None)
     if not group:
         return {"stopped": 0, "failed": []}
+    for folder in {s["folder"] for s in group["services"] if s["kind"] == "server"}:
+        end_served(folder)
     for s in group["services"]:
         if s["kind"] == "server":
             try:

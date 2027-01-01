@@ -1,6 +1,6 @@
 ---
 name: start-feature
-description: Use before the first edit of a new feature or fix when the user wants it in its own worktree, when starting a feature or fix branch, or when asked to set up, run or test work in a separate git worktree. Creates a worktree with its own ports, services and data from the project's .bello.json, then moves the session into it.
+description: Use before the first edit of a new feature or fix when the user wants it in its own worktree, when starting a feature or fix branch, or when asked to set up, run or test work in a separate git worktree, or to start, restart, stop or reset the app of one. Creates a worktree with its own ports, services and data from the project's .bello.json, then moves the session into it.
 ---
 
 # Start a feature in its own worktree
@@ -38,6 +38,19 @@ Call `EnterWorktree` with the worktree's path before touching any code. Claude C
 
 Tell the user the path and the ports.
 
-## 4. Finish
+## 4. Run the app
+
+If `settings` shows a `serve` command, use these instead of starting the server yourself, so that `/services` knows about it:
+
+```bash
+worktrees.py serve <branch>   # start, or restart
+worktrees.py stop <branch>    # nothing is removed
+worktrees.py log <branch>     # the last lines it printed
+worktrees.py reset <branch>   # deletes the worktree's data, then sets it up again
+```
+
+`serve` returns once the app listens; `"state": "starting"` means it hasn't yet after 90 seconds, so look at the log. Give the user the link. Before `reset`, say that it deletes this worktree's database and uploads, and get a yes, unless they asked for exactly that.
+
+## 5. Finish
 
 When the work is approved or ready to merge, use the `finish-feature` skill.

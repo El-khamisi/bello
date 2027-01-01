@@ -3,16 +3,22 @@
 
   worktrees.py new <branch> [base]    create a worktree, then run "start" and "setup"
   worktrees.py setup <branch>         run "start" and "setup" again in it
+  worktrees.py serve <branch>         start its services and its app ("serve"), or restart the app
+  worktrees.py stop <branch>          stop its app and services; nothing is removed
+  worktrees.py reset <branch>         delete its data with "teardown", then run "start" and "setup"
+  worktrees.py log <branch>           JSON: the last lines its app printed
   worktrees.py list [--online]        JSON: the worktrees and whether each is merged
   worktrees.py rm <branch or path> [--unmerged] [--tip <commit>]
                                       stop its services, run "teardown", remove it
-  worktrees.py pending                JSON: the project, and commands that wait for permission
+  worktrees.py pending                JSON: the project, commands that wait for permission, and
+                                      which worktrees' apps are running
   worktrees.py tools                  JSON: the programs it needs, and if they are ready
   worktrees.py settings               JSON: the project's settings, defaults included
   worktrees.py trust [digest]         allow the commands in the project's settings
 
 Settings are in .bello.json in the main checkout; see the README.
 """
+import contextlib
 import fcntl
 import json
 import os
@@ -31,6 +37,7 @@ import settings
 from settings import Problem
 
 BLOCK = ("# >>> bello (this worktree's own values)", "# <<< bello")
+WAIT = 90  # seconds for an app to open its port before we stop watching
 COMPOSE_FILES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
 
 
@@ -210,7 +217,7 @@ def tools(project):
         return found[-1]
 
     need("lsof" if services.MAC else "ss", "to see which servers are running")
-    text = " ".join(project.settings[name] for name in ("start", "setup", "check", "teardown"))
+    text = " ".join(project.settings[name] for name in ("start", "setup", "serve", "check", "teardown"))
     if "docker" in text or any(os.path.exists(os.path.join(project.main, f)) for f in COMPOSE_FILES):
         docker = need("docker", "to run the project's services")
         if docker["installed"]:
@@ -442,7 +449,8 @@ def new(project, branch, start=""):
         if ran.returncode != 0:
             raise Problem(last_line(ran))
         with open(record_path(path), "w", encoding="utf-8") as f:
-            json.dump({"n": n, "env": values, "session": os.environ.get("CLAUDE_CODE_SESSION_ID")}, f)
+            json.dump({"n": n, "env": values, "session": os.environ.get("CLAUDE_CODE_SESSION_ID"),
+                       "path": os.environ.get("PATH", "")}, f)
         if has_env or wants_env:
             write_env(project, path, values)
 
@@ -484,6 +492,152 @@ def setup(project, tree):
     print(f"ready: {tree['path']}")
 
 
+# Its app
+
+def own(project, name):
+    """A worktree bello made, with what it wrote down. Others may share the main checkout's ports and data."""
+    project.usable()
+    tree = project.tree(name)
+    made = record(tree["path"])
+    if made is None:
+        raise Problem("bello did not create this worktree, so it has no ports and data of its own")
+    return tree, made
+
+
+@contextlib.contextmanager
+def alone(path):
+    """One start or reset of a worktree at a time."""
+    with open(os.path.join(services.git_folder(path), "bello-serve.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Problem("it is already being started or reset")
+        yield
+
+
+def log_path(path):
+    return os.path.join(services.git_folder(path), "bello-serve.log")
+
+
+def log_lines(path, count):
+    """The last lines of its log, without colors and other things a terminal acts on."""
+    try:
+        with open(log_path(path), "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 65536))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+    lines = ["".join(c if c.isprintable() else " " for c in line).rstrip()[:300]
+             for line in re.split(r"[\r\n]+", text)]
+    return [line for line in lines if line.strip()][-count:]
+
+
+def app_env(project, tree, made):
+    # The panel may run with a shorter PATH than the shell that made the worktree.
+    now = os.environ.get("PATH", "").split(os.pathsep)
+    more = [p for p in made.get("path", "").split(os.pathsep) if p and p not in now]
+    env = {**os.environ, **command_env(project, tree, made["env"]), "PATH": os.pathsep.join([*now, *more])}
+    if made.get("session"):
+        env["CLAUDE_CODE_SESSION_ID"] = made["session"]
+    return env
+
+
+def logged(project, tree, made, *names):
+    """Run these of the project's commands, with what they print in the log."""
+    for name in names:
+        command = project.settings[name]
+        if not command:
+            continue
+        with open(log_path(tree["path"]), "a") as log:
+            code = subprocess.run(["sh", "-c", command], cwd=tree["path"], env=app_env(project, tree, made),
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log).returncode
+        if code != 0:
+            raise Problem(f"\"{name}\" failed: {''.join(log_lines(tree['path'], 1)) or f'exit code {code}'}")
+
+
+def new_log(path):
+    # It can hold what the app prints about its data, so only its owner may read it.
+    os.close(os.open(log_path(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
+
+
+def launch(project, tree, made):
+    """Put the app in the background and wait until it listens. Returns its state."""
+    path, command = tree["path"], project.settings["serve"]
+    if not command:
+        return "running"
+    with open(log_path(path), "a") as log:
+        app = subprocess.Popen(["sh", "-c", command], cwd=path, env=app_env(project, tree, made),
+                               stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    services.note_served(path, {"pid": app.pid, "started": services.started(app.pid), "boot": services.boot()})
+    end = time.monotonic() + WAIT
+    while time.monotonic() < end:
+        ended = app.poll() is not None
+        if running(path)[0]:
+            return "running"
+        if ended:
+            raise Problem(f"\"serve\" ended: {''.join(log_lines(path, 1)) or f'exit code {app.returncode}'}")
+        time.sleep(0.3)
+    return "starting"
+
+
+def serve(project, name):
+    tree, made = own(project, name)
+    if not project.settings["serve"] and not project.settings["start"]:
+        raise Problem(f"add \"serve\" to {settings.FILE}: the command that runs the app")
+    with alone(tree["path"]):
+        stop_all(tree["path"], boxes_too=False)
+        new_log(tree["path"])
+        logged(project, tree, made, "start")
+        return {"state": launch(project, tree, made), "ports": own_ports(project, made)}
+
+
+def reset(project, name):
+    tree, made = own(project, name)
+    path = tree["path"]
+    if not project.settings["teardown"]:
+        raise Problem(f"add \"teardown\" to {settings.FILE}: the command that deletes a worktree's data")
+    with alone(path):
+        was_up = bool(running(path)[0]) or services.is_up(services.served(path))
+        keep_apart(project, tree, made)
+        stop_all(path)
+        tear_down(project, tree, made)
+        new_log(path)
+        logged(project, tree, made, "start", "setup")
+        return {"state": launch(project, tree, made) if was_up else "stopped", "ports": own_ports(project, made)}
+
+
+def own_ports(project, made):
+    return [int(v) for k, v in made.get("env", {}).items() if k in project.settings["ports"]]
+
+
+def apps(project):
+    """Each worktree bello made, and whether its app is running, starting, failed or stopped."""
+    s = project.settings
+    if not s["serve"] and not s["start"] or waiting(project) or project.problem:
+        return []
+    made = [(t, record(t["path"])) for t in project.trees if t["path"] != project.main]
+    made = [(t, m) for t, m in made if m]
+    if not made:
+        return []
+    servers = [cwd for _, _, _, cwd, _ in services.servers()]
+    boxes = [folder for _, _, folder, _ in services.containers()]
+    now, found = services.boot(), []
+    for tree, m in made:
+        path, why = tree["path"], ""
+        note = services.served(path)
+        state = "stopped"
+        if any(under(cwd, path) for cwd in servers) or not s["serve"] and any(under(b, path) for b in boxes):
+            state = "running"
+        elif s["serve"] and services.is_up(note):
+            state = "starting"
+        elif s["serve"] and note and not note.get("stopped") and note.get("boot") == now:
+            state, why = "failed", "".join(log_lines(path, 1))
+        found.append({"path": path, "branch": tree["branch"], "state": state, "why": why,
+                      "ports": own_ports(project, m), "canReset": bool(s["teardown"])})
+    return found
+
+
 def waiting(project):
     """The commands that wait for the person's permission, or None."""
     if project.problem or settings.is_trusted(project.main, project.settings):
@@ -504,12 +658,16 @@ def pending(cwd):
     try:
         project = Project(cwd)
     except Problem:
-        return {"allow": None, "project": None}
+        return {"allow": None, "project": None, "apps": []}
     # The base can come from the project's file and ends up in Claude's prompt,
     # so only a plain branch name goes through.
     plain = re.fullmatch(r"[\w./-]{1,100}", project.base)
     ready = is_set_up(project) and not project.problem and plain
-    return {"allow": waiting(project),
+    try:
+        found = apps(project)
+    except services.Unseen:
+        found = []  # the services panel says what can't be read
+    return {"allow": waiting(project), "apps": found,
             "project": {"main": project.main, "base": project.base} if ready else None}
 
 
@@ -533,7 +691,7 @@ def listing(cwd, online):
             changes = -1
         return {
             **tree,
-            "ports": [int(v) for k, v in made.get("env", {}).items() if k in project.settings["ports"]],
+            "ports": own_ports(project, made),
             "changes": changes,
             "merged": merged(project, tree, online),
             "running": len(servers) + len(boxes),
@@ -551,21 +709,35 @@ def listing(cwd, online):
             "isSetUp": is_set_up(project), "worktrees": rows}
 
 
-def stop_all(path):
+def stop_all(path, boxes_too=True):
+    services.end_served(path)
     servers, boxes = running(path)
     for pid, _ in servers:
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-    if boxes:
+    if boxes and boxes_too:
         run(["docker", "stop", *boxes], path, timeout=90)
     for _ in range(20):
         servers, boxes = running(path)
-        if not servers and not boxes:
+        if not servers and not (boxes and boxes_too) and not services.is_up(services.served(path)):
             return
         time.sleep(0.5)
     raise Problem("some services did not stop; nothing was removed")
+
+
+def keep_apart(project, tree, made):
+    if command_env(project, tree, made["env"])["COMPOSE_PROJECT_NAME"] in main_compose_names(project):
+        raise Problem("it shares the main checkout's Compose project, so \"teardown\" was not run")
+
+
+def tear_down(project, tree, made):
+    keep_apart(project, tree, made)
+    ran = run(["sh", "-c", project.settings["teardown"]], tree["path"], timeout=240,
+              env=command_env(project, tree, made["env"]))
+    if ran.returncode != 0:
+        raise Problem(f"\"teardown\" failed, so the worktree was kept: {last_line(ran)}")
 
 
 def remove(project, tree, cwd, allow_unmerged, tip):
@@ -593,12 +765,7 @@ def remove(project, tree, cwd, allow_unmerged, tip):
     stop_all(path)
     if s["teardown"] and made:
         # Only for worktrees bello made: another one may share the main checkout's data.
-        env = command_env(project, tree, made["env"])
-        if env["COMPOSE_PROJECT_NAME"] in main_compose_names(project):
-            raise Problem("it shares the main checkout's Compose project, so \"teardown\" was not run")
-        ran = run(["sh", "-c", s["teardown"]], path, timeout=240, env=env)
-        if ran.returncode != 0:
-            raise Problem(f"\"teardown\" failed, so the worktree was kept: {last_line(ran)}")
+        tear_down(project, tree, made)
     elif s["teardown"]:
         notes.append("bello did not create it, so its services were stopped but their data kept")
     ran = git(project.main, "worktree", "remove", path, timeout=300)
@@ -672,6 +839,17 @@ def main(args):
     if command == "setup" and len(rest) == 1:
         project = Project(cwd)
         return setup(project, project.tree(rest[0]))
+    if command == "serve" and len(rest) == 1:
+        return serve(Project(cwd), *rest)
+    if command == "reset" and len(rest) == 1:
+        return reset(Project(cwd), *rest)
+    if command == "stop" and len(rest) == 1:
+        project = Project(cwd)
+        stop_all(project.tree(rest[0])["path"])
+        return {"state": "stopped"}
+    if command == "log" and len(rest) == 1:
+        project = Project(cwd)
+        return {"lines": log_lines(project.tree(rest[0])["path"], 200)}
     if command == "rm" and len(rest) == 1:
         project = Project(cwd)
         return remove(project, project.tree(rest[0]), cwd, unmerged, tip)

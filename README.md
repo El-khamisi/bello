@@ -10,17 +10,18 @@ A strip above the prompt shows the current session's services:
 
 **Show all**, or `/services`, lists what each session has running:
 
-![The services panel: two sessions, each with its servers, containers and ports, and a Stop button](docs/services.png)
+![The services panel: two sessions, each with its servers, containers and ports, and Stop, Restart and Reset data buttons](docs/services.png)
 
 ## Features
 
 - **See what's running, and stop it.** `/services` lists every session with something running, each with links to its ports and [its own Stop button](#what-stop-does).
+- **Start, restart, reset.** One click [runs a worktree's app](#start-restart-and-reset), restarts it, or gives it fresh data. If it crashes, you see why.
 - **One feature, one worktree.** Ask for a feature, and Claude offers [a worktree](#worktrees) with its own ports, services, database and dependencies.
 - **Setup in one command.** `/bello:setup` writes your `.bello.json`, shows any other change as one diff, and commits on your yes.
 - **Clean up without losing work.** `/worktrees` shows what's merged, uncommitted or running. [Clean up](#what-clean-up-does) refuses if there is uncommitted work.
 - **From done to pull request.** Say "finish it" for a review, tidy commits and an offer to open a pull or merge request, or merge locally. Nothing is pushed without your yes.
 - **Knows what's merged.** Merge commits, squashes and rebases, from git first, then `gh` or `glab`.
-- **You allow the commands.** bello runs none of a project's `start`, `setup`, `teardown` or `merged` commands until you press **Allow**.
+- **You allow the commands.** bello runs none of a project's `start`, `setup`, `serve`, `teardown` or `merged` commands until you press **Allow**.
 - **Any stack.** Describe yours in [`.bello.json`](#worktrees), override it with `BELLO_*`, or start from [an example](examples).
 
 ## Install
@@ -85,6 +86,7 @@ It isn't tied to a language or tool. Each project says what it needs in a `.bell
   "env": { "DATABASE_URL": "postgres://postgres:postgres@localhost:{DB_PORT}/postgres" },
   "start": "docker compose up -d --wait",
   "setup": "npm ci && npm run migrate --if-present",
+  "serve": "npm run dev",
   "check": "npm test",
   "teardown": "docker compose down -v"
 }
@@ -101,6 +103,7 @@ There are [examples for Node, React, Django and Phoenix](examples). Without the 
 | `envFile` | Copied from the main checkout, then given the values above | `.env` |
 | `copy` | Ignored files or folders to copy from the main checkout | none |
 | `start`, `setup` | Commands run in a new worktree, in that order | none |
+| `serve` | Runs the app, for the [Start button](#start-restart-and-reset). It must keep running, not put itself in the background | none |
 | `check` | What must pass before a merge | none |
 | `teardown` | Deletes the worktree's services and data | none |
 | `forge` | `github`, `gitlab` or `none` | from the remote's address |
@@ -110,6 +113,19 @@ There are [examples for Node, React, Django and Phoenix](examples). Without the 
 Any setting can be overridden by a variable: `BELLO_BASE`, `BELLO_ENV_FILE`, or JSON for the others, such as `BELLO_PORTS='{"PORT": "5000+n"}'`.
 
 **Commands need your permission.** A project you cloned could put anything in its `.bello.json`, so bello shows you the commands above the prompt, and in `/worktrees`, and runs none until you press Allow. It asks once per project, and again if the settings change.
+
+### Start, Restart and Reset
+
+With `serve` or `start` in `.bello.json`, `/services` also lists the project's worktrees that bello made, running or not:
+
+- **Start** runs `start`, for the services, then `serve`, for the app, in the background. It waits up to 90 seconds for the app to open a port. The app keeps running when the session ends.
+- **Restart** does the same after stopping every server in the worktree, including one you started yourself. Containers stay up.
+- **Reset data** asks first. It stops everything, runs `teardown`, then `start` and `setup`, and starts the app again if it was running. It needs a `teardown`.
+- If the app stops by itself, the panel shows the last line it printed, and **Show log** the last 200. The log is replaced at each start and lives in git's own folder for the worktree.
+
+Each can take ten minutes at most from the panel. Claude can do the same: ask it to start, restart or reset the app.
+
+Worktrees bello didn't make, and the main checkout, have no such buttons, since their ports and data may be shared.
 
 ### What Clean up does
 

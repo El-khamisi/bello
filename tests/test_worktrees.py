@@ -395,6 +395,115 @@ class Remove(Case):
         self.assertFalse(worktrees.is_free(24997))
 
 
+class Serve(Case):
+    """The app runs as python's own web server, behind a shell, as npm and others do."""
+    APP = 'echo "on $PORT"; python3 -m http.server "$PORT" --bind 127.0.0.1; exit 3'
+
+    def make(self, **config):
+        self.configure(**{"ports": {"PORT": "23000+n"}, "serve": self.APP, **config})
+        self.bello("new", "login")
+        path = self.dir / "shop-login"
+        self.addCleanup(lambda: path.exists() and subprocess.run(
+            [sys.executable, SCRIPT, "stop", "login"], cwd=self.repo, env=self.env, capture_output=True))
+        return path
+
+    def app(self, **kw):
+        (found,) = self.bello("pending", **kw)["apps"]
+        return found
+
+    def pid(self, path):
+        return json.loads((self.git_folder(path) / "bello-serve.json").read_text())["pid"]
+
+    def git_folder(self, path):
+        return pathlib.Path(self.git("rev-parse", "--absolute-git-dir", cwd=path))
+
+    def services(self, *args):
+        ran = subprocess.run([sys.executable, ROOT / "scripts" / "services.py", *args], env=self.env,
+                             capture_output=True, text=True, check=True)
+        return json.loads(ran.stdout)
+
+    def test_start_restart_and_stop(self):
+        path = self.make(start='echo up >> "$BELLO_MAIN/../started"')
+        self.assertEqual(self.app()["state"], "stopped")
+        started = self.bello("serve", "login", env={"CLAUDE_CODE_SESSION_ID": "s2"})
+        self.assertEqual(started["state"], "running")
+        self.assertEqual(self.app()["state"], "running")
+        # It belongs to the session that made the worktree, whoever starts it.
+        group = next(g for g in self.services("list")["groups"] if g["key"] == "session:s1")
+        self.assertEqual([(s["ports"], s["folder"]) for s in group["services"]], [(started["ports"], str(path))])
+        first = self.pid(path)
+        self.bello("serve", "login")
+        self.assertNotEqual(self.pid(path), first)
+        self.assertFalse(services.started(first))
+        self.assertEqual((self.dir / "started").read_text(), "up\nup\nup\n")
+        self.bello("stop", "login")
+        self.assertFalse(services.started(self.pid(path)))
+        self.assertEqual(self.app()["state"], "stopped")
+
+    def test_stop_in_the_services_panel_is_not_a_crash(self):
+        path = self.make()
+        self.bello("serve", "login")
+        self.assertEqual(self.services("stop", "session:s1")["failed"], [])
+        self.assertFalse(services.started(self.pid(path)))
+        self.assertEqual(self.app()["state"], "stopped")
+
+    def test_a_crash_shows_why(self):
+        path = self.make()
+        self.bello("serve", "login")
+        os.killpg(self.pid(path), 9)
+        for _ in range(50):
+            if self.app()["state"] == "failed":
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.app()["state"], "failed")
+        note = self.git_folder(path) / "bello-serve.json"
+        note.write_text(json.dumps({**json.loads(note.read_text()), "boot": "an earlier one"}))
+        self.assertEqual(self.app()["state"], "stopped")
+
+    def test_an_app_that_cannot_start(self):
+        path = self.make(serve="printf '\\033[31mno such module\\033[0m\\n' >&2; exit 1")
+        self.bello("serve", "login", fails='"serve" ended: no such module')
+        self.assertEqual(self.app()["why"], "no such module")
+        self.assertEqual(self.bello("log", "login")["lines"], ["no such module"])
+        self.assertEqual((self.git_folder(path) / "bello-serve.log").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.git("status", "--porcelain", cwd=path), "")
+
+    def test_reset_deletes_its_data_and_sets_it_up_again(self):
+        path = self.make(setup="echo fresh > data.env", teardown="rm data.env", envFile=".env")
+        (path / "data.env").write_text("old")
+        self.bello("reset", "login")
+        self.assertEqual((path / "data.env").read_text(), "fresh\n")
+        self.assertEqual(self.app()["state"], "stopped")
+        self.bello("serve", "login")
+        first = self.pid(path)
+        self.assertEqual(self.bello("reset", "login")["state"], "running")
+        self.assertNotEqual(self.pid(path), first)
+
+    def test_refusals(self):
+        self.make()
+        self.bello("reset", "login", fails='add "teardown"')
+        self.git("worktree", "add", "-qb", "mine", str(self.dir / "mine"))
+        self.bello("serve", "mine", fails="did not create this worktree")
+        self.bello("reset", "mine", fails="did not create this worktree")
+        self.bello("serve", "main", fails="no worktree")
+        self.configure(allow=False, serve="touch ../ran")
+        self.bello("serve", "login", fails="not allowed yet")
+        self.assertEqual(self.bello("pending")["apps"], [])
+        self.assertFalse((self.dir / "ran").exists())
+
+    def test_reset_keeps_the_main_checkouts_data(self):
+        path = self.make(teardown='touch "$BELLO_MAIN/../torn"')
+        note = self.git_folder(path) / "bello.json"
+        made = json.loads(note.read_text())
+        note.write_text(json.dumps({**made, "env": {**made["env"], "COMPOSE_PROJECT_NAME": "shop"}}))
+        self.bello("reset", "login", fails="shares the main checkout's Compose project")
+        self.assertFalse((self.dir / "torn").exists())
+
+    def test_settings_without_serve_stay_allowed(self):
+        old = {k: v for k, v in settings.DEFAULTS.items() if k != "serve"}
+        self.assertEqual(settings.digest(old), settings.digest(settings.DEFAULTS))
+
+
 class Speed(Case):
     def test_the_parts_that_run_often(self):
         """Prints how long they take; the strip runs the first two every 10 seconds."""

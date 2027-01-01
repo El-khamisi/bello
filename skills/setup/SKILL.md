@@ -24,6 +24,7 @@ Leave out what the project doesn't need. A project with Postgres in Docker Compo
   "env": { "DATABASE_URL": "postgres://postgres:postgres@localhost:{DB_PORT}/postgres" },
   "start": "docker compose up -d --wait",
   "setup": "npm ci && npm run migrate",
+  "serve": "npm run dev",
   "check": "npm test",
   "teardown": "docker compose down -v"
 }
@@ -33,8 +34,9 @@ Leave out what the project doesn't need. A project with Postgres in Docker Compo
 - `env`: other variables. May use any port by name, `{n}`, `{repo}`, `{branch}`, `{slug}` (`shop-login`), `{slug_}` (`shop_login`).
 - `envFile`: default `.env`; `.env.local` for Vite. It must be in `.gitignore`.
 - `copy`: ignored folders worth copying from the main checkout, such as compiled dependencies.
-- `start`: starts background services and returns. It is not the dev server, which would never return.
+- `start`: starts background services and returns. It is not the dev server, which would never return: that is `serve`.
 - `setup`: installs, migrates, seeds. It must work in a fresh checkout.
+- `serve`: the dev server, in the foreground; bello puts it in the background. It gets `ports` and `env` as variables. If the app needs more of the env file and doesn't load it, start with `set -a; . ./.env; set +a;`. It has no terminal, so nothing interactive such as `iex`.
 - `check`: what must pass before a merge.
 - `teardown`: deletes this worktree's services and data. Never write one that could reach the main checkout's data.
 - `base`: only if it isn't the remote's default branch.
@@ -87,5 +89,5 @@ A no is fine: bello works without `gh` and `glab`. It then can't open requests, 
 In a few lines: what each worktree will get, what you couldn't confirm, and any problem you noticed that isn't about bello (don't fix it). Then
 
 1. Anything from step 4 they still have to do or commit. A new worktree starts from the last commit.
-2. If it has `start`, `setup`, `teardown` or `merged`: read the commands bello shows above the prompt and press Allow (they are also in `/worktrees`). Only the user can do this.
+2. If it has `start`, `setup`, `serve`, `teardown` or `merged`: read the commands bello shows above the prompt and press Allow (they are also in `/worktrees`). Only the user can do this.
 3. Say "start a feature for ..." to try it.

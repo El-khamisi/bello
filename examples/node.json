@@ -3,6 +3,7 @@
   "env": { "DATABASE_URL": "postgres://postgres:postgres@localhost:{DB_PORT}/postgres" },
   "start": "docker compose up -d --wait",
   "setup": "npm ci && npm run migrate --if-present",
+  "serve": "npm run dev",
   "check": "npm test",
   "teardown": "docker compose down -v"
 }

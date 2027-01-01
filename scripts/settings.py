@@ -14,13 +14,14 @@ DEFAULTS = {
     "copy": [],               # files or folders to copy from the main checkout
     "start": "",              # starts the worktree's services
     "setup": "",              # installs, migrates, seeds
+    "serve": "",              # runs the app, and keeps running; bello puts it in the background
     "check": "",              # what must pass before a merge; read by the skills, never run by bello
     "teardown": "",           # deletes the worktree's services and data
     "merged": "",             # exits 0 if $BELLO_BRANCH is merged, 1 if not
     "forge": "auto",          # auto, github, gitlab or none
     "deleteBranch": False,    # delete a merged branch with its worktree
 }
-COMMANDS = ("start", "setup", "teardown", "merged")  # the ones bello runs itself
+COMMANDS = ("start", "setup", "serve", "teardown", "merged")  # the ones bello runs itself
 PORT = re.compile(r"(\d+)(?:\+(\d*)n)?")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -106,7 +107,9 @@ def trusted():
 
 
 def digest(settings):
-    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    # Left out while it is empty, so that projects allowed before it existed aren't asked again.
+    shown = {key: value for key, value in settings.items() if key != "serve" or value}
+    return hashlib.sha256(json.dumps(shown, sort_keys=True).encode()).hexdigest()
 
 
 def commands(settings):

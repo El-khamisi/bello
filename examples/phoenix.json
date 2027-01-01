@@ -4,6 +4,7 @@
   "copy": ["deps", "_build"],
   "start": "docker compose up -d --wait",
   "setup": "rm -rf _build/*/lib/my_app && mix setup",
+  "serve": "set -a; . ./.env; set +a; mix phx.server",
   "check": "mix precommit",
   "teardown": "docker compose down -v"
 }

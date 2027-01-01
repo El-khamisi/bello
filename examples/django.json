@@ -3,6 +3,7 @@
   "env": { "DATABASE_URL": "postgres://postgres:postgres@localhost:{DB_PORT}/postgres" },
   "start": "docker compose up -d --wait",
   "setup": "python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt && .venv/bin/python manage.py migrate",
+  "serve": "set -a; . ./.env; set +a; .venv/bin/python manage.py runserver \"$PORT\"",
   "check": ".venv/bin/python manage.py test",
   "teardown": "docker compose down -v"
 }
