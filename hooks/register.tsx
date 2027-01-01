@@ -1,10 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register } from 'claude-code'
 
-import type { Allow, Group, Service, Snapshot, Worktree, Worktrees } from '../types'
+import type { Allow, App, Group, Service, Snapshot, Worktree, Worktrees } from '../types'
 
 const PANE = 'services'
 const TREES = 'worktrees'
+const LOG = 'log'
 const POLL_MS = 10_000
 const EMPTY: Snapshot = { current: null, groups: [] }
 
@@ -19,6 +20,12 @@ const isChecking = atom({ plugin: 'bello', key: 'isChecking' } as const, false)
 const confirming = atom({ plugin: 'bello', key: 'confirming' } as const, '')
 const removing = atom({ plugin: 'bello', key: 'removing' } as const, [])
 const worktreeError = atom({ plugin: 'bello', key: 'worktreeError' } as const, '')
+
+const apps = atom({ plugin: 'bello', key: 'apps' } as const, [])
+const working = atom({ plugin: 'bello', key: 'working' } as const, {})
+const resetting = atom({ plugin: 'bello', key: 'resetting' } as const, '')
+const appError = atom({ plugin: 'bello', key: 'appError' } as const, '')
+const log = atom({ plugin: 'bello', key: 'log' } as const, null)
 
 const python = async ($: EngineInterface, file: string, args: string[], timeoutMs: number) => {
   const env = await $.process.hookEnv()
@@ -55,6 +62,8 @@ const checkWaiting = async ($: EngineInterface) => {
     const found = await tree($, ['pending'])
     project = found.project ?? null
     const next: Allow | null = found.allow ?? null
+    const now: App[] = found.apps ?? []
+    if (JSON.stringify(await read($, apps)) !== JSON.stringify(now)) await update($, apps, () => now)
     if ((await read($, waiting))?.digest !== next?.digest) await update($, waiting, () => next)
   } catch {
     // /worktrees reports what is wrong with a project; the strip only asks.
@@ -91,6 +100,37 @@ const stop = async ($: EngineInterface, group: Group) => {
     await update($, stopping, keys => keys.filter(key => key !== group.key))
     await refresh($)
   }
+}
+
+const nameOf = (path: string) => path.split('/').pop() ?? path
+
+const act = async ($: EngineInterface, app: App, command: 'serve' | 'stop' | 'reset', label: string) => {
+  if ((await read($, working))[app.path]) return
+  await update($, working, all => ({ ...all, [app.path]: label }))
+  await update($, resetting, () => '')
+  await update($, appError, () => '')
+  try {
+    const { state } = await tree($, [command, app.path])
+    const done = { running: 'is running', starting: 'is still starting', stopped: 'is stopped' }[state as string]
+    $.ui.toast(`${nameOf(app.path)} ${command === 'reset' ? 'has fresh data and ' : ''}${done}`)
+  } catch (e) {
+    await update($, appError, () => `${nameOf(app.path)}: ${visible(message(e))}`)
+    $.ui.toast(`${nameOf(app.path)}: ${visible(message(e))}`)
+  } finally {
+    await update($, working, ({ [app.path]: _, ...rest }) => rest)
+    await poll($)
+  }
+}
+
+const showLog = async ($: EngineInterface, app: App) => {
+  const title = nameOf(app.path)
+  try {
+    const { lines } = await tree($, ['log', app.path])
+    await update($, log, () => ({ title, lines }))
+  } catch (e) {
+    await update($, log, () => ({ title, lines: [message(e)] }))
+  }
+  await $.ui.open({ id: LOG, title: `Log of ${title}`, focus: true, closeOnEscape: true })
 }
 
 // Local answers first, then the slower ones that need the network.
@@ -158,7 +198,7 @@ const cleanUp = async ($: EngineInterface, one: Worktree) => {
   }
 }
 
-const folder = (one: Worktree) => one.path.split('/').pop() ?? one.path
+const folder = (one: Worktree) => nameOf(one.path)
 
 const state = (one: Worktree, base: string) => {
   const merged = {
@@ -212,6 +252,8 @@ const summary = (elements: Drawn, group: Group) => {
   return separated(elements, parts)
 }
 
+const isIn = (service: Service, app: App) => `${service.folder}/`.startsWith(`${app.path}/`)
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -238,7 +280,9 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'services' }, async $ => {
-    await refresh($)
+    await update($, resetting, () => '')
+    await update($, appError, () => '')
+    await poll($)
     await $.ui.open({ id: PANE, title: 'Services' })
 
     return { text: 'Services panel opened.' }
@@ -304,34 +348,127 @@ export const register: Register = on => {
     const { current, groups } = await read($, snapshot)
     const busy = await read($, stopping)
     const problem = await read($, error)
+    const known = await read($, apps)
+    const acting = await read($, working)
+    const asked = await read($, resetting)
+    const failure = await read($, appError)
+    // Its server and its containers can be in two groups: the buttons go with the server.
+    const groupOf = (app: App) => {
+      const all = groups.filter(group => group.services.some(one => isIn(one, app)))
+
+      return all.find(group => group.services.some(one => one.kind === 'server' && isIn(one, app))) ?? all[0]
+    }
+    const idle = known.filter(app => !groupOf(app))
+
+    const buttons = (app: App) =>
+      acting[app.path] ? (
+        <Text dimColor>{acting[app.path]}</Text>
+      ) : (
+        <Box gap={1}>
+          {app.state === 'failed' && (
+            <Button key={`log ${app.path}`} label="Show log" dimColor onPress={() => void showLog($, app)} />
+          )}
+          {app.canReset && (
+            <Button key={`reset ${app.path}`} label="Reset data" dimColor onPress={() => void update($, resetting, () => app.path)} />
+          )}
+          {app.state === 'starting' && (
+            <Button key={`halt ${app.path}`} label="Stop" onPress={() => void act($, app, 'stop', 'Stopping…')} />
+          )}
+          {app.state === 'running' || app.state === 'starting' ? (
+            <Button key={`serve ${app.path}`} label="Restart" onPress={() => void act($, app, 'serve', 'Restarting…')} />
+          ) : (
+            <Button key={`serve ${app.path}`} label="Start" onPress={() => void act($, app, 'serve', 'Starting…')} />
+          )}
+        </Box>
+      )
+    const details = (app: App) => (
+      <Box key={`details ${app.path}`} flexDirection="column">
+        {app.state === 'failed' && !acting[app.path] && (
+          <Text color="error">The app stopped by itself{app.why ? `: ${app.why}` : ''}</Text>
+        )}
+        {app.state === 'starting' && <Text dimColor>The app is starting: no port is open yet</Text>}
+        {asked === app.path && (
+          <Box flexDirection="column">
+            <Text color="warning">
+              Stops {nameOf(app.path)}, runs "teardown", which deletes its data, then sets it up again.
+            </Text>
+            <Box gap={1}>
+              <Button key={`unreset ${app.path}`} label="Keep" dimColor onPress={() => void update($, resetting, () => '')} />
+              <Button key={`confirm ${app.path}`} label="Reset" onPress={() => void act($, app, 'reset', 'Resetting…')} />
+            </Box>
+          </Box>
+        )}
+      </Box>
+    )
 
     return (
       <Box flexDirection="column" gap={1}>
         {problem !== '' && <Text color="error">{problem}</Text>}
+        {failure !== '' && <Text color="error">{failure}</Text>}
         {groups.length === 0 && <Text dimColor>No services running.</Text>}
         {groups.map(group => (
-          <Box key={group.key} gap={1} justifyContent="space-between">
-            <Box flexDirection="column">
+          <Box key={group.key} flexDirection="column">
+            <Box gap={1} justifyContent="space-between">
               <Text bold>
                 <Text color="success">● </Text>
                 {group.title}
                 {group.key === current ? <Text dimColor> (this session)</Text> : ''}
               </Text>
-              <Text>{separated({ Link, Text }, group.services.map(one => ported({ Link, Text }, one)))}</Text>
-              <Text dimColor>
-                {group.key.startsWith('folder:') ? 'No known session · ' : ''}
-                {group.folders.join(', ')}
-              </Text>
+              <Button
+                key={`stop ${group.key}`}
+                label={busy.includes(group.key) ? 'Stopping…' : 'Stop'}
+                onPress={() => void stop($, group)}
+              />
             </Box>
-            <Button
-              key={`stop ${group.key}`}
-              label={busy.includes(group.key) ? 'Stopping…' : 'Stop'}
-              onPress={() => void stop($, group)}
-            />
+            <Text>{separated({ Link, Text }, group.services.map(one => ported({ Link, Text }, one)))}</Text>
+            <Text dimColor>
+              {group.key.startsWith('folder:') ? 'No known session · ' : ''}
+              {group.folders.join(', ')}
+            </Text>
+            {known.filter(app => groupOf(app) === group).map(app => (
+              <Box key={app.path} flexDirection="column">
+                <Box gap={1} justifyContent="space-between">
+                  <Text dimColor>{app.branch || nameOf(app.path)}</Text>
+                  {buttons(app)}
+                </Box>
+                {details(app)}
+              </Box>
+            ))}
+          </Box>
+        ))}
+        {idle.map(app => (
+          <Box key={app.path} flexDirection="column">
+            <Box gap={1} justifyContent="space-between">
+              <Text bold>
+                <Text color={app.state === 'failed' ? 'error' : undefined} dimColor={app.state !== 'failed'}>○ </Text>
+                {app.branch || nameOf(app.path)}
+              </Text>
+              {buttons(app)}
+            </Box>
+            {app.state === 'stopped' && (
+              <Text dimColor>Stopped{app.ports.length > 0 ? ` · uses ${app.ports.map(port => `:${port}`).join(' ')}` : ''}</Text>
+            )}
+            {details(app)}
+            <Text dimColor>{nameOf(app.path)}</Text>
           </Box>
         ))}
         <Box>
           <Button key="worktrees" label="Worktrees" dimColor onPress={() => void openWorktrees($)} />
+        </Box>
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: LOG }, async ($, e) => {
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const shown = await read($, log)
+
+    return (
+      <Box flexDirection="column">
+        {!shown?.lines.length && <Text dimColor>The log is empty.</Text>}
+        {shown?.lines.map((line, i) => <Text key={`${i}`}>{line}</Text>)}
+        <Box marginTop={1}>
+          <Button key="close" label="Close" onPress={() => void $.ui.close({ id: LOG })} />
         </Box>
       </Box>
     )

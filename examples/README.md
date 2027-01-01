@@ -31,7 +31,7 @@ volumes:
   db:
 ```
 
-**Your app** must read its port and database from the variables:
+**Your app** must read its port and database from the variables. `serve` gets the `ports` and `env` of `.bello.json` as variables. It must load anything else in the env file itself, as the Django and Phoenix examples do.
 
 - **Node:** use `process.env.PORT`, and start with `node --env-file=.env server.js`.
 - **React with Vite:** Vite doesn't use `PORT` by itself. In `vite.config.js`:
