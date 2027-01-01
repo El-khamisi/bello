@@ -23,6 +23,10 @@ MAC = sys.platform == "darwin"
 HOME = os.path.expanduser("~")
 SKIP = {"claude", "claude-desktop", "com.docker.backend", "epmd", "docker-proxy", "sshd", "code"}
 NAMES = {"beam.smp": "Phoenix"}
+# Ports that don't speak plain HTTP, so they get no link: TLS, mail and the usual databases and queues.
+NOT_WEB = {22, 25, 443, 465, 587, 1025, 1433, 1521, 3306, 4317, 5432, 5672, 6379, 6432, 8443, 9092, 11211, 27017}
+# The addresses a published port has when localhost reaches it.
+LOCAL = {"0.0.0.0", "[::]", "::", "127.0.0.1", "[::1]"}
 
 
 class Unseen(Exception):
@@ -179,12 +183,25 @@ def servers():
             yield pid, NAMES.get(name, name), sorted(used), cwds[pid], session_of(pid)
 
 
+def published(text):
+    """The host ports in Docker's Ports column, and those of them a browser can open."""
+    ports, web = set(), set()
+    found = re.findall(r"(\S+):(\d+)(?:-(\d+))?->(\d+)(?:-\d+)?/tcp", text)
+    for host, first, last, inside in found:
+        for i, port in enumerate(range(int(first), int(last or first) + 1)):
+            ports.add(port)
+            if host in LOCAL and int(inside) + i not in NOT_WEB:
+                web.add(port)
+    return sorted(ports), sorted(web)
+
+
 def containers():
-    fmt = '{{.ID}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
+    """(id, service, folder, ports column) for each running Compose container."""
+    fmt = '{{.ID}}\t{{.Label "com.docker.compose.service"}}\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Ports}}'
     for line in run("docker", "ps", "--format", fmt).splitlines():
-        cid, service, folder = line.split("\t")
+        cid, service, folder, ports = line.split("\t")
         if folder:
-            yield cid, service, folder
+            yield cid, service, folder, ports
 
 
 def scan():
@@ -203,10 +220,12 @@ def scan():
         if not cli and not root:
             continue
         group = session_group(cli, sessions) if cli else folder_group(root, sessions)
-        add(group, root or cwd, {"kind": "server", "id": str(pid), "name": name, "ports": ports})
-    for cid, service, folder in containers():
+        add(group, root or cwd, {"kind": "server", "id": str(pid), "name": name, "ports": ports,
+                                  "web": [port for port in ports if port not in NOT_WEB]})
+    for cid, service, folder, text in containers():
+        ports, web = published(text)
         add(folder_group(folder, sessions), folder,
-            {"kind": "container", "id": cid, "name": service, "ports": []})
+            {"kind": "container", "id": cid, "name": service, "ports": ports, "web": web})
 
     cli = os.environ.get("CLAUDE_CODE_SESSION_ID")
     current = session_group(cli, sessions)[0] if cli else None

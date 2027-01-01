@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { Elements, EngineInterface, Register } from 'claude-code'
 
-import type { Allow, Group, Snapshot, Worktree, Worktrees } from '../types'
+import type { Allow, Group, Service, Snapshot, Worktree, Worktrees } from '../types'
 
 const PANE = 'services'
 const TREES = 'worktrees'
@@ -184,14 +184,32 @@ const consequence = (one: Worktree) =>
     !isSafe(one) && 'Its work is not known to be merged; the branch is kept.',
   ].filter(Boolean).join(' ')
 
-const summary = (group: Group) => {
-  const servers = group.services
-    .filter(s => s.kind === 'server')
-    .map(s => `${s.name} ${s.ports.map(port => `:${port}`).join(' ')}`)
-  const count = group.services.length - servers.length
-  if (count > 0) servers.push(`${count} container${count === 1 ? '' : 's'}`)
+type Drawn = Pick<Elements['desktop'], 'Link' | 'Text'>
 
-  return servers.join(' · ')
+// One service and its ports; those a browser can open are links.
+const ported = ({ Link, Text }: Drawn, one: Service) => (
+  <Text key={one.id}>
+    {one.name}
+    {one.ports.map(port => (
+      <Text key={`${port}`}>
+        {' '}
+        {one.web.includes(port) ? <Link href={`http://localhost:${port}`} label={`:${port}`} /> : `:${port}`}
+      </Text>
+    ))}
+  </Text>
+)
+
+const separated = ({ Text }: Drawn, parts: JSX.Element[]) =>
+  parts.map((part, i) => <Text key={`${i}`}>{i > 0 ? ' · ' : ''}{part}</Text>)
+
+// The strip has one line, so it only counts the containers; the panel lists them.
+const summary = (elements: Drawn, group: Group) => {
+  const { Text } = elements
+  const parts = group.services.filter(s => s.kind === 'server').map(s => ported(elements, s))
+  const count = group.services.length - parts.length
+  if (count > 0) parts.push(<Text key="containers">{count} container{count === 1 ? '' : 's'}</Text>)
+
+  return separated(elements, parts)
 }
 
 export const register: Register = on => {
@@ -240,14 +258,14 @@ export const register: Register = on => {
     const asked = found && found.digest !== (await read($, dismissed)) && !e.props.isWorking ? found : null
     if (e.props.hasSurvey || (groups.length === 0 && !asked)) return next(e)
 
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Link, Text } = $.ui.resolve(e)
     const busy = mine !== undefined && (await read($, stopping)).includes(mine.key)
 
     const services = groups.length > 0 && (
       <Box gap={1} justifyContent="space-between">
         <Text dimColor={!mine}>
           {mine ? <Text color="success">● </Text> : ''}
-          {mine ? summary(mine) : 'Nothing running in this session'}
+          {mine ? summary({ Link, Text }, mine) : 'Nothing running in this session'}
           {others > 0 ? <Text dimColor> · {others} other session{others === 1 ? '' : 's'} running</Text> : ''}
         </Text>
         <Box gap={1}>
@@ -282,7 +300,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Link, Text } = $.ui.resolve(e)
     const { current, groups } = await read($, snapshot)
     const busy = await read($, stopping)
     const problem = await read($, error)
@@ -299,7 +317,7 @@ export const register: Register = on => {
                 {group.title}
                 {group.key === current ? <Text dimColor> (this session)</Text> : ''}
               </Text>
-              <Text>{summary(group)}</Text>
+              <Text>{separated({ Link, Text }, group.services.map(one => ported({ Link, Text }, one)))}</Text>
               <Text dimColor>
                 {group.key.startsWith('folder:') ? 'No known session · ' : ''}
                 {group.folders.join(', ')}

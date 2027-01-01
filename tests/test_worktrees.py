@@ -428,6 +428,29 @@ class Mac(unittest.TestCase):
             self.assertEqual(services.claudes(), [10, 11, 14])
 
 
+class Docker(unittest.TestCase):
+    """What docker ps prints in its Ports column."""
+
+    def test_published_ports(self):
+        for text, ports, web in (
+            ("0.0.0.0:9012->9000/tcp, [::]:9012->9000/tcp, 0.0.0.0:9013->9001/tcp", [9012, 9013], [9012, 9013]),
+            ("0.0.0.0:5438->5432/tcp, :::5438->5432/tcp", [5438], []),
+            ("443/tcp, 0.0.0.0:8076->80/tcp", [8076], [8076]),
+            ("127.0.0.1:8000-8002->8000-8002/tcp", [8000, 8001, 8002], [8000, 8001, 8002]),
+            ("192.168.1.5:8080->80/tcp, 0.0.0.0:53->53/udp", [8080], []),
+            ("", [], []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(services.published(text), (ports, web))
+
+    def test_containers_are_listed_with_their_ports(self):
+        printed = "abc\tdb\t/srv/shop\t0.0.0.0:5438->5432/tcp\ndef\tapp\t/srv/shop\t\nxyz\t\t\t80/tcp\n"
+        with mock.patch.multiple(services, run=lambda *argv: printed, servers=lambda: [], app_sessions=dict):
+            (group,) = services.scan()["groups"]
+        self.assertEqual([(s["name"], s["ports"], s["web"]) for s in group["services"]],
+                         [("db", [5438], []), ("app", [], [])])
+
+
 class Examples(unittest.TestCase):
     def test_they_are_valid(self):
         files = list((ROOT / "examples").glob("*.json"))

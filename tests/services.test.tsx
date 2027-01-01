@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-const server = { kind: 'server', id: '1', name: 'Phoenix', ports: [4001] }
-const container = { kind: 'container', id: 'a', name: 'db', ports: [] }
+const server = { kind: 'server', id: '1', name: 'Phoenix', ports: [4001], web: [4001] }
+const container = { kind: 'container', id: 'a', name: 'db', ports: [5433], web: [] }
 const mine = { key: 'session:me', title: 'My feature', folders: ['shop-login'], services: [server, container] }
 const other = { key: 'session:old', title: 'Old feature', folders: ['shop-search'], services: [server] }
 
@@ -43,6 +43,22 @@ test('the strip shows this session and stops only it', async ($, on) => {
   expect((await ui.find({ type: 'Text', text: /Phoenix/ }))?.text).toContain('Phoenix :4001 · 1 container')
   await ui.press({ key: 'stop' })
   expect(calls.filter(c => c[0] === 'stop')).toEqual([['stop', 'session:me']])
+  await ui.unmount()
+})
+
+test('the strip links to the server', async ($, on) => {
+  await start($, on, [mine])
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.find({ type: 'Link' }))?.props.href).toBe('http://localhost:4001')
+  await ui.unmount()
+})
+
+test('the panel lists containers, and links only to what a browser can open', async ($, on) => {
+  await start($, on, [mine])
+  const ui = await $.ui.mount(PANE)
+  expect(await ui.find({ type: 'Text', text: /Phoenix :4001 · db :5433/ })).toBeDefined()
+  expect(await ui.find({ type: 'Link', text: /4001/ })).toBeDefined()
+  expect(await ui.find({ type: 'Link', text: /5433/ })).toBeUndefined()
   await ui.unmount()
 })
 

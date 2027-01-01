@@ -26,7 +26,7 @@ Give the `bello:feature-reviewer` agent the branch, the base, the worktree path 
 
 ## 3. Tidy the commits
 
-Give the `bello:branch-finalizer` agent the same details, and say whether the user agreed to rewrite pushed commits. Tell the user the new log and the backup branch's name. If it stopped, say why.
+Give the `bello:branch-finalizer` agent the same details, and say whether the user agreed to rewrite pushed commits. Tell the user the new log and what it did with the backup branch: deleted, with the command that restores it, or kept, and why. If it stopped, say why.
 
 ## 4. Offer the next step, and wait for a yes
 

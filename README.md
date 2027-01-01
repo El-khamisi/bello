@@ -6,13 +6,15 @@ Your Claude Code sessions start dev servers and containers, then forget about th
 
 A strip above the prompt shows the current session's services:
 
-```
-● Phoenix :4004 · 3 containers · 1 other session running    [Show all] [Stop all]
-```
+![The strip: a server on port 4020, 2 containers, 1 other session running, with Show all and Stop all buttons](docs/strip.png)
+
+**Show all**, or `/services`, lists what each session has running:
+
+![The services panel: two sessions, each with its servers, containers and ports, and a Stop button](docs/services.png)
 
 ## Features
 
-- **See what's running, and stop it.** `/services` lists every session with something running, each with [its own Stop button](#what-stop-does).
+- **See what's running, and stop it.** `/services` lists every session with something running, each with links to its ports and [its own Stop button](#what-stop-does).
 - **One feature, one worktree.** Ask for a feature, and Claude offers [a worktree](#worktrees) with its own ports, services, database and dependencies.
 - **Setup in one command.** `/bello:setup` writes your `.bello.json`, shows any other change as one diff, and commits on your yes.
 - **Clean up without losing work.** `/worktrees` shows what's merged, uncommitted or running. [Clean up](#what-clean-up-does) refuses if there is uncommitted work.
@@ -63,13 +65,17 @@ Linux or macOS. It finds what is running with `/proc` and `ss` on Linux, and wit
 
 - Anything else is listed under its folder, marked "No known session".
 
+## Links to ports
+
+Ports are links to `http://localhost:<port>`, in the strip and in `/services`. Ports that usually aren't plain HTTP, such as a database's 5432, are shown without a link. So is a container's port that is published on an address other than localhost.
+
 ## What Stop does
 
 Stop acts at once, with no confirmation. It sends SIGTERM to the servers and runs `docker stop` on the containers. Nothing is removed, so volumes and data stay. Check rows marked "No known session" first, as other sessions may be using them.
 
 ## Worktrees
 
-Ask Claude to start a feature, and the `start-feature` skill creates a worktree, picks free ports, starts its services and moves the session into it. When you say it's done, `finish-feature` has the branch reviewed, tidies its commits, offers to open a pull request on GitHub or a merge request on GitLab, and cleans up after the merge. It pushes nothing without your yes.
+Ask Claude to start a feature, and the `start-feature` skill creates a worktree, picks free ports, starts its services and moves the session into it. When you say it's done, `finish-feature` has the branch reviewed, tidies its commits (keeping a backup branch until every check has passed), offers to open a pull request on GitHub or a merge request on GitLab, and cleans up after the merge. It pushes nothing without your yes.
 
 It isn't tied to a language or tool. Each project says what it needs in a `.bello.json` in its main checkout, such as this one for Node:
 
